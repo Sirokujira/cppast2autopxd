@@ -112,6 +112,50 @@ if [[ -d "$OPT_IN" ]]; then
   fi
 fi
 
+# --- namespace-scope constants (gating): `const` kept, initializer gone ----
+# By content: `int A=1` cython-compiles with only a warning, so a lost const
+# and a leaked initializer both hid until a bool constant (`=true`) failed.
+if [[ -f "$ROOT/tests/input_options/namespace_constants.h" ]]; then
+  name="namespace_constants"
+  if "$TOOL" --output_dir "$OUT" --xml_dir "" --std "$STD" \
+        "$ROOT/tests/input_options/$name.h" >"$OUT/$name.log" 2>&1; then
+    p="$OUT/$name.pxd"; bad=""
+    while IFS= read -r want; do
+      grep -qxF "$want" "$p" || bad="$bad [missing:$want]"
+    done <<'EOWANT'
+    const int FILE_CONST
+    const bool FLAG
+    const unsigned int BITS
+    const double RATIO
+    const int computed
+    const char* const NAME
+    const char* greeting
+    const int TABLE[2]
+    const unsigned int BRACED
+    const int EXTERNAL
+    int counter
+        LOW = 1
+        int size
+        const int LIMIT
+    int by_value(int amount) nogil
+    int twice(int v) nogil
+EOWANT
+    grep -q 'constexpr' "$p" && bad="$bad constexpr"
+    if [[ -z "$bad" ]]; then
+      cython_check "$name" "$p"
+      case $? in
+        0) printf 'OK    %-24s const kept, initializers gone  [cython OK]\n' "$name" ;;
+        2) printf 'OK    %-24s const kept, initializers gone  [cython skipped]\n' "$name" ;;
+        *) printf 'NG    %-24s [cython FAIL -> %s]\n' "$name" "$OUT/$name.cython.log"; status=1 ;;
+      esac
+    else
+      printf 'NG    %-24s%s\n' "$name" "$bad"; status=1
+    fi
+  else
+    printf 'NG    %-24s generation failed\n' "$name"; status=1
+  fi
+fi
+
 # --- emitter-mode block (gating): --extern_from / --except_plus / --no_nogil
 # The flags that let this tool stand in for the Python implementation in
 # python-pcl_skbuild's pxdgen pipeline. Generated twice from one fixture

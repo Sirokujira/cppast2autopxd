@@ -1544,12 +1544,15 @@ public:
             for(const auto& l : lines) { rest += l; rest += "\n"; }
         }
 
-        // Drop default member initializers on record fields: PCL's structs use
+        // Drop initializers on record fields AND on namespace-scope variables
+        // (`const bool PCAP_REPLAY = true;` came out as `bool PCAP_REPLAY=true`,
+        // an undeclared name to Cython; an int passed with only a warning).
+        // Fields first: PCL's structs use
         // C++11 in-class initializers (`std::uint32_t seq = 0`) and the field
         // emitter carries them through as `uint32_t seq=0`, which Cython
         // rejects inside a `cdef struct` / `cdef cppclass`. Truncate at the
-        // first top-level `=`. Only lines inside a record body are touched —
-        // enum members (`RED = 0`) keep their values, and method declarations
+        // first top-level `=`. Only lines inside a record body, or directly in
+        // an extern block, are touched — enum members (`RED = 0`) keep their values, and method declarations
         // (any line containing a parenthesis) are left alone.
         {
             std::vector<std::string> lines;
@@ -1586,9 +1589,26 @@ public:
                     continue;
                 }
 
+                // directly in an extern block: indented, no inner block open
+                // (the extern header itself is never pushed)
+                bool atExternLevel = blockStack.empty() && ind > 0;
                 bool inRecord = !blockStack.empty() && blockStack.back().second;
-                if(!inRecord || t.rfind("#", 0) == 0 || t.rfind("ctypedef ", 0) == 0)
+                if((!inRecord && !atExternLevel) || t.rfind("#", 0) == 0 ||
+                   t.rfind("ctypedef ", 0) == 0)
                     continue;
+
+                // Cython has no `constexpr`: a constexpr VARIABLE is a const
+                // one, and on a function the word just goes. The first of
+                // `(` and `=` tells them apart.
+                static const std::string cexpr = "constexpr ";
+                if(t.rfind(cexpr, 0) == 0)
+                {
+                    t = t.substr(cexpr.size());
+                    const auto stop = t.find_first_of("(=");
+                    const bool isFunction = stop != std::string::npos && t[stop] == '(';
+                    if(!isFunction && t.rfind("const ", 0) != 0) t = "const " + t;
+                    l = std::string(ind, ' ') + t;
+                }
 
                 // truncate at the first `=` outside [] (template args carry none
                 // today, but stay safe) and re-trim the field text. A `(`
@@ -2438,6 +2458,10 @@ private:
     // ` const ` when both neighbours are identifier characters (i.e. it sits
     // between a type and a parameter name), so pointer/reference consts (already
     // moved west) and trailing method `const` are untouched.
+    //
+    // Outside a parameter list the same spelling is a VARIABLE or a field
+    // (`bool const PCAP_REPLAY = true`), where the const is the whole point:
+    // dropped, a constant was declared as assignable. That one moves west.
     std::string dropValueParamConst(std::string s)
     {
         const std::string needle = " const ";
@@ -2454,6 +2478,19 @@ private:
             if(prevIdent && nextIdent)
             {
                 s.erase(pos, std::string(" const").size()); // leave one space
+                const std::string before = s.substr(0, pos);
+                if(before.find_first_of("([#=") == std::string::npos &&
+                   before.rfind("cdef ", 0) != 0 &&
+                   before.rfind("ctypedef ", 0) != 0 &&
+                   before.rfind("const ", 0) != 0)
+                {
+                    // after a storage specifier, which other passes remove
+                    std::string::size_type at = 0;
+                    for(const char* spec : { "extern ", "static ", "inline ", "constexpr " })
+                        if(before.compare(at, std::string(spec).size(), spec) == 0)
+                            at += std::string(spec).size();
+                    s.insert(at, "const ");
+                }
             }
             else
             {

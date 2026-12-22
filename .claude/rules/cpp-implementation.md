@@ -98,6 +98,12 @@ pip install ./cpp             # scikit-build + CMake packaging: builds the
   qualification for a cimported name, so the cimport IS the statement of
   what the bare name means. An unknown tail is never guessed: the
   declaration becomes a `# skipped:` comment naming the reason.
+- A variable's `const` is not a by-value parameter's. libclang prints both
+  as `T const name`; dropping it is right in a parameter list and wrong
+  outside one, where `const bool X = true;` became the assignable
+  `bool X=true`. Variables get const moved west, initializers cut, and
+  `constexpr` turned into `const` (`namespace_constants.h` gates it).
+  Cython only WARNS about a leaked int initializer, so check content.
 - Never search for `const` (or any keyword) as a bare SUBSTRING.
   `reconstruct`, `constant_value` and `const_pointer` were all corrupted
   that way. `const<letter>` is unsplittable in principle — it cannot be

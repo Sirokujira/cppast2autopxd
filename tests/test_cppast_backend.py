@@ -682,3 +682,26 @@ def test_cli_config_mode_with_cppast_backend(tmp_path, monkeypatch):
     assert rc == 0
     assert (tmp_path / "out" / "point_types.pxd").exists()
     assert (tmp_path / "out" / "point_cloud.pxd").exists()
+
+
+def test_namespace_constants_keep_const_and_lose_the_initializer(tmp_path):
+    """`const bool FLAG = true;` came out as `bool FLAG=true`: an undeclared
+    name to cython, and assignable had it compiled. With an int cython only
+    warned, so nothing caught it until a header declared a bool constant."""
+    header = os.path.join(REPO, "cpp", "tests", "input_options",
+                          "namespace_constants.h")
+    result = generate_pxd_cppast(header, tool=_tool())
+    lines = [line.strip() for line in result.text.splitlines()]
+    for wanted in ("const int FILE_CONST", "const bool FLAG",
+                   "const double RATIO", "const int EXTERNAL", "int counter",
+                   "LOW = 1", "int twice(int v) nogil"):
+        assert wanted in lines, result.text
+    assert "constexpr" not in result.text
+
+    _cython_ok(tmp_path, "namespace_constants", result.text,
+               "from namespace_constants cimport FLAG, RATIO, twice\n"
+               "def f():\n    return bool(FLAG), RATIO, twice(2)\n")
+    with pytest.raises(AssertionError, match="const"):
+        _cython_ok(tmp_path, "namespace_constants", result.text,
+                   "from namespace_constants cimport FILE_CONST\n"
+                   "def f():\n    global FILE_CONST\n    FILE_CONST = 2\n")
