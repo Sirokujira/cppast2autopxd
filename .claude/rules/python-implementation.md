@@ -66,5 +66,11 @@ pyx_scaffold.py (IR -> starting-point .pyx; never overwrites, always
 - Headers parse through a wrapper TU (`#include "..."`) so `#pragma once`
   works; the pip libclang wheel needs a clang install for builtin headers
   (auto-discovered; override with `CPPAST2AUTOPXD_RESOURCE_DIR`).
+- On Windows both implementations define
+  `_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`: MSVC's STL static_asserts a
+  minimum Clang (STL1000; Visual Studio 18 wants 22), so a runner image
+  update alone turned every `<vector>`-including header into a parse
+  error. A platform need goes in `_platform_args`, not in each
+  consumer's config.
 - `tests/test_real_pcl.py` auto-skips without a PCL install; when PCL is
   present it MUST stay green.

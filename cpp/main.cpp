@@ -416,6 +416,14 @@ main(int argc, char* argv[]) try {
     if (options.count("include_directory"))
       for (auto& include : options["include_directory"].as<std::vector<std::string>>())
         config.add_include_dir(include);
+#ifdef _WIN32
+    // MSVC's STL static_asserts a minimum Clang (error STL1000; Visual
+    // Studio 18 wants Clang 22) and updates sooner than an installed LLVM.
+    // This is the STL's own switch for skipping that check; the headers are
+    // only read for declarations here. parser.py's _platform_args does the
+    // same for the Python implementation.
+    config.define_macro("_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", "");
+#endif
     if (options.count("macro_definition"))
       for (auto& macro : options["macro_definition"].as<std::vector<std::string>>()) {
         auto equal = macro.find('=');

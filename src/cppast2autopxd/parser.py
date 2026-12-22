@@ -131,7 +131,15 @@ def _configure_libclang() -> None:
 @functools.lru_cache(maxsize=1)
 def _platform_args() -> tuple:
     """Platform-required compile args: macOS needs the SDK sysroot or the
-    standard library headers are simply not found (SDKROOT overrides)."""
+    standard library headers are simply not found (SDKROOT overrides).
+
+    Windows needs MSVC's STL to accept the libclang at hand: the STL
+    static_asserts a minimum Clang (error STL1000; Visual Studio 18 wants
+    Clang 22), and Visual Studio updates sooner than the libclang wheel.
+    The define is the STL's own switch for skipping that check; only
+    declarations are read here, nothing is compiled."""
+    if sys.platform == "win32":
+        return ("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",)
     if sys.platform != "darwin":
         return ()
     sdk = os.environ.get("SDKROOT", "")
