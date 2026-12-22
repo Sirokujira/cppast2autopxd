@@ -271,3 +271,37 @@ def test_compiler_builtin_vector_type_warns(tmp_path):
     assert "__m128" not in text
     assert "float scalar" in text
     assert any("lanes" in w for w in result.warnings)
+
+
+# --- MSVC's STL refuses a libclang older than it expects (STL1000) ----------
+
+def test_windows_skips_the_stl_compiler_version_check(tmp_path, monkeypatch):
+    """Visual Studio 18's yvals_core.h static_asserts Clang 22 unless
+    _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH is defined. The header below
+    makes the same check, so it fails to parse on every platform without
+    the arguments a Windows run passes."""
+    from cppast2autopxd import parser
+    from cppast2autopxd.typemap import TypeMapper
+
+    header = tmp_path / "stl_like.h"
+    header.write_text(
+        "#pragma once\n"
+        "#ifndef _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH\n"
+        'static_assert(false, "error STL1000: Unexpected compiler version");\n'
+        "#endif\n"
+        "int answer();\n")
+
+    parser._platform_args.cache_clear()
+    with monkeypatch.context() as patched:
+        patched.setattr(parser.sys, "platform", "win32")
+        windows_args = parser._platform_args()
+    parser._platform_args.cache_clear()
+
+    def parse(args):
+        monkeypatch.setattr(parser, "_platform_args", lambda: args)
+        return parser.parse_header(
+            str(header), parser.ParseOptions(), TypeMapper())
+
+    with pytest.raises(parser.ParseError, match="STL1000"):
+        parse(())
+    assert parse(windows_args) is not None

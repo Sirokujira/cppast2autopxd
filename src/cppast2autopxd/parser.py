@@ -131,7 +131,15 @@ def _configure_libclang() -> None:
 @functools.lru_cache(maxsize=1)
 def _platform_args() -> tuple:
     """Platform-required compile args: macOS needs the SDK sysroot or the
-    standard library headers are simply not found (SDKROOT overrides)."""
+    standard library headers are simply not found (SDKROOT overrides).
+
+    Windows needs MSVC's STL to accept the libclang at hand: the STL
+    static_asserts a minimum Clang (error STL1000; Visual Studio 18 wants
+    Clang 22), and Visual Studio updates sooner than the libclang wheel.
+    The define is the STL's own switch for skipping that check; only
+    declarations are read here, nothing is compiled."""
+    if sys.platform == "win32":
+        return ("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",)
     if sys.platform != "darwin":
         return ()
     sdk = os.environ.get("SDKROOT", "")
@@ -243,6 +251,18 @@ def parse_header(path: str, options: ParseOptions, mapper: TypeMapper) -> ir.Mod
     lowering.visit_children(tu.cursor, namespace="")
     if options.macros:
         _collect_macro_constants(tu, module, main_abs)
+    # A --namespace that selects nothing used to yield an empty pxd with
+    # exit 0.  "Matched" means a block with declarations came out for it,
+    # not that the namespace exists: one holding only a using-directive or
+    # an alias exports nothing either, and the macro pass above can supply
+    # the file-level block by itself.  Same wording as the C++ tool so a
+    # consumer greps one string.
+    emitted = {b.namespace for b in module.blocks if b.entities}
+    for ns in options.namespaces:
+        if ns not in emitted:
+            module.warnings.append(
+                f"--namespace '{ns or '::'}' matched no extern block in this header"
+            )
     return module
 
 
