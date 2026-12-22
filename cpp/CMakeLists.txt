@@ -42,6 +42,15 @@ if(NOT DEFINED LLVM_CONFIG_BINARY)
   endif()
 endif()
 
+# MSVC's STL static_asserts a minimum Clang (error STL1000; Visual Studio 18
+# wants Clang 22), so clang++ against a newer Visual Studio cannot compile a
+# single <vector>. This is the STL's own switch for skipping that check; set
+# before cppast is added so its sources and tiny-process-library's get it
+# too. main.cpp defines the same macro for the headers the tool parses.
+if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_definitions(_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH)
+endif()
+
 # We don't need cppast's own CLI tool (it pulls in cxxopts); we vendor cxxopts.
 set(build_tool OFF CACHE BOOL "" FORCE)
 

@@ -17,7 +17,9 @@ jobs:
         python-version: ["3.11"]
         include:
           # full python matrix on linux; latest-only on mac/windows
-          - os: ubuntu-latest
+          # (3.9, the oldest supported version, has no build for the
+          # Ubuntu 26.04 that ubuntu-latest became)
+          - os: ubuntu-24.04
             python-version: "3.9"
           - os: ubuntu-latest
             python-version: "3.12"
