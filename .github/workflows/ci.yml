@@ -1,9 +1,18 @@
 name: CI
 
+# Branch work runs through pull_request alone: with every branch in `push`
+# too, each commit of an open PR was tested twice, 16 jobs instead of 8.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+# A newer push cancels the run it replaces instead of queueing behind it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   # ---------------------------------------------------------- Python impl
