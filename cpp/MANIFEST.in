@@ -1,0 +1,7 @@
+# Everything setup.py reads and CMake compiles; without it the sdist holds
+# no C++ source at all. (cppast itself is fetched at configure time.)
+include FEASIBILITY.md
+include *.cpp *.hpp *.h
+recursive-include compat *.h *.hpp
+recursive-include generator *.h
+recursive-include doxy_parser CMakeLists.txt *.h *.cpp

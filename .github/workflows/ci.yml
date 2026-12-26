@@ -52,6 +52,16 @@ jobs:
         run: pip install -e .[test]
       - name: Run tests
         run: pytest -v
+      - name: Run the tests from the sdist
+        if: matrix.python-version == '3.12'
+        run: |
+          pip install build
+          python -m build --sdist
+          mkdir "$RUNNER_TEMP/sdist"
+          tar xzf dist/*.tar.gz -C "$RUNNER_TEMP/sdist" --strip-components=1
+          cd "$RUNNER_TEMP/sdist"
+          pip install .[test]
+          pytest
 
   # ------------------------------------------------------------- C++ impl
   cpp-tests:
@@ -82,9 +92,13 @@ jobs:
       - name: Gate on fixture results
         working-directory: cpp
         run: bash run_tests.sh
-      - name: scikit-build packaging (pip install ./cpp)
+      # From the sdist, not the checkout, which hid that the sdist had no
+      # C++ source in it.
+      - name: scikit-build packaging (sdist, then pip install)
         run: |
-          pip install -v ./cpp
+          pip install build
+          python -m build --sdist cpp
+          pip install -v cpp/dist/*.tar.gz
           cppast-autopxd --version
           python -c "import cppast_autopxd_native as n; print(n.tool_path())"
 
