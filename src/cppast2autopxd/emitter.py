@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import List, Set
+from typing import List, Optional, Set
 
 from . import ir
 from .names import declared_name, safe_name
@@ -51,14 +52,42 @@ def emit_module(
         out.extend(all_cimports)
         out.append("")
 
+    unused = _unused_forwards(module, options)
     for block in module.blocks:
-        if not block.entities:
+        entities = [e for e in block.entities if id(e) not in unused]
+        if not entities:
             continue
-        out.extend(_emit_block(module.extern_from, block, options))
+        out.extend(_emit_block(
+            module.extern_from,
+            ir.NamespaceBlock(block.namespace, entities), options,
+        ))
         out.append("")
 
     text = "\n".join(out).rstrip() + "\n"
     return text
+
+
+def _unused_forwards(module: ir.Module, options: EmitOptions) -> Set[int]:
+    """ids of the forward declarations nothing needs: no declaration
+    between them and the definition mentions the name."""
+    order = [(b.namespace, e) for b in module.blocks for e in b.entities]
+    unused: Set[int] = set()
+    for i, (_, forward) in enumerate(order):
+        if not isinstance(forward, ir.Forward):
+            continue
+        word = re.compile(rf"\b{re.escape(forward.name)}\b")
+        used = False
+        for namespace, entity in order[i + 1:]:
+            if entity is forward.definition:
+                break
+            if isinstance(entity, ir.Forward):
+                continue
+            if any(map(word.search, _emit_entity(entity, options, namespace))):
+                used = True
+                break
+        if not used:
+            unused.add(id(forward))
+    return unused
 
 
 def _emit_block(
@@ -79,6 +108,9 @@ def _emit_block(
 
 
 def _emit_entity(entity, options: EmitOptions, scope: str) -> List[str]:
+    if isinstance(entity, ir.Forward):
+        return [f"{_INDENT}cdef {_record_keyword(entity.definition)} "
+                f"{entity.name}"]
     if isinstance(entity, ir.Class):
         return _emit_class(entity, options, indent=1, scope=scope)
     if isinstance(entity, ir.Enum):
@@ -101,6 +133,14 @@ def _emit_entity(entity, options: EmitOptions, scope: str) -> List[str]:
         name = declared_name(entity.name, scope)
         return [f"{_INDENT}{entity.type} {name}{dims}"]
     raise TypeError(f"cannot emit {entity!r}")
+
+
+def _record_keyword(cls: Optional[ir.Class]) -> str:
+    if cls is not None and cls.is_union:
+        return "union"
+    if cls is not None and cls.is_pod_struct and not cls.bases:
+        return "struct"
+    return "cppclass"
 
 
 def _emit_class(
@@ -127,7 +167,7 @@ def _emit_class(
             lines.append(body_pad + _field_decl(f))
         return lines
 
-    if cls.is_pod_struct and not cls.bases:
+    if _record_keyword(cls) == "struct":
         lines.append(f"{pad}{cdef}struct {name}:")
         if not cls.fields:
             lines.append(f"{body_pad}pass")

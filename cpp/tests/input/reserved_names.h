@@ -1,6 +1,6 @@
 #pragma once
 // Names that are ordinary C++ and reserved in Cython (#63). Inline, so that
-// tests/test_reserved_names_and_bases.py can compile and call them.
+// tests/test_working_declarations.py can compile and call them.
 namespace demo {
 
 struct Pod {

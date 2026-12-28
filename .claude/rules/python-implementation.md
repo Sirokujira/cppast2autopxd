@@ -45,6 +45,10 @@ pyx_scaffold.py (IR -> starting-point .pyx; never overwrites, always
    `enum class` item ignores the quoted name, so it is skipped.
 7. A `cdef struct` as a base class CRASHES cython, so a struct is promoted
    to `cppclass` once something in the same header derives from it.
+8. A forward declaration is `cdef cppclass B` with NO body (`ir.Forward`);
+   an empty body hides the later definition from everything in between.
+   For a class template cython crashes on that form, so its definition is
+   emitted at the forward declaration (`_hoist_template`), and enums too.
 
 ## Name resolution discipline
 
