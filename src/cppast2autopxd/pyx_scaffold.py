@@ -15,10 +15,10 @@ once and then owned by humans.
 
 from __future__ import annotations
 
-import keyword
 from typing import List, Optional, Set
 
 from . import ir
+from .names import is_reserved, safe_name
 
 #: Types a scaffold can forward without conversion glue.
 _SIMPLE_TYPES = {
@@ -205,10 +205,11 @@ def _render_class(cls: ir.Class) -> Optional[List[str]]:
                 _to_cpp_arg(p, i) for i, p in enumerate(m.params)
             )
             ret = "" if m.return_type.strip() == "void" else "return "
-            expr = f"self.thisptr.{m.name}({call})"
+            name = safe_name(m.name)
+            expr = f"self.thisptr.{name}({call})"
             if _uses_string(m.return_type):
                 expr = f"(<bytes> {expr}).decode()"
-            lines.append(f"    def {m.name}(self{args}):")
+            lines.append(f"    def {name}(self{args}):")
             lines.append(f"        {ret}{expr}")
         else:
             sig_hint = ", ".join(p.raw or p.type for p in m.params)
@@ -235,7 +236,7 @@ def _safe_name(p: ir.Param, i: int) -> str:
     compilable while staying recognizable.
     """
     name = p.name or f"arg{i}"
-    if name == "self" or keyword.iskeyword(name):
+    if name == "self" or is_reserved(name):
         name += "_"
     return name
 

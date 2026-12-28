@@ -38,6 +38,13 @@ pyx_scaffold.py (IR -> starting-point .pyx; never overwrites, always
    wrapper stores a by-value temp and writes through `&x[i]` are lost.
 4. Nested declarations inside `cdef cppclass` drop the `cdef` keyword.
 5. Anonymous unions/structs flatten into the parent (PCL point types).
+6. A reserved name (`pass`, `import`, Cython's own `include`) is declared
+   as `pass_ "pass"` (`names.declared_name`). Members take the bare C++
+   name; functions, variables and unscoped enumerators need it qualified
+   (`"ns::raise"`), because cython writes the quoted text verbatim. An
+   `enum class` item ignores the quoted name, so it is skipped.
+7. A `cdef struct` as a base class CRASHES cython, so a struct is promoted
+   to `cppclass` once something in the same header derives from it.
 
 ## Name resolution discipline
 

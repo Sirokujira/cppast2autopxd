@@ -744,6 +744,44 @@ below: cross-header names (1b) and member function templates (1c).
     headers have no nested type in a class (its RangeImage mirror hoists
     `CoordinateFrame` out), so the committed pxd are unchanged.
 
+63. ~~Reserved names produced a pxd that lies~~ (probing ordinary C++
+    names through both backends): `int pass;` came out as `int pass_`,
+    which cython accepts and the C++ compiler rejects -- there is no
+    `pass_`; methods, functions, enumerators and array fields
+    (`void import()`, `enum { None }`, `float in[3]`) kept the reserved
+    word, a syntax error. → declared under a suffixed name together with
+    the C++ one: `int pass_ "pass"`. Cython qualifies a class member
+    through its object but writes any other quoted name verbatim, so
+    namespace-scope names and unscoped enumerators are spelled out
+    (`int raise_ "demo::raise"(int x)`). It ignores a quoted name inside
+    an `enum class`, and a template's enumerator has no one qualified
+    name: those are skipped, as are types with a reserved name and
+    whatever uses them. Cython's own words (`include`, `cdef`, `IF`, ...)
+    count as reserved.
+
+64. ~~Base classes were never emitted~~: `class B : public A` came out as
+    `cdef cppclass B:`, with no comment about it, so an inherited member
+    did not exist for the caller. → public bases go into the header
+    (`cdef cppclass B(A):`, `W(V[int])`), a base this pxd does not know
+    or that has a non-type template argument is a `# skipped: base class`
+    comment, and a plain struct that has a derived class becomes a
+    cppclass, because cython CRASHES on a `cdef struct` base (the
+    libclang backend did emit bases, and ran into exactly that).
+
+65. ~~An anonymous namespace gave `namespace "a::"`~~ and `namespace ""`,
+    both broken C++. → its members are declared in the enclosing block,
+    which is how C++ looks them up.
+
+66. ~~Initializers survived on function-pointer fields and in nested
+    records~~ (`int(* cb)(int)=nullptr`, `struct In: int v=1`). The scan
+    stopped at the declarator's parenthesis, and a nested header, having
+    lost its `cdef`, was not recognised as a record.
+
+    `reserved_names.h`, `base_classes.h` and `anonymous_namespace.h` gate
+    #63-#66; `tests/test_reserved_names_and_bases.py` builds a wrapper on
+    each with a C++ compiler, through both backends, and checks the values
+    it returns, since cython alone passed `pass_`.
+
 
 ### Compilation-database mode (real PCL, verified on Linux)
 
