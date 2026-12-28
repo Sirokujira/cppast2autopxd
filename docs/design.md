@@ -97,6 +97,12 @@ imports.
 - Static data members → skipped (declare in a separate extern block)
 - Explicit/partial template specializations → skipped (primary template
   only)
+- Types whose name is reserved in Cython, and reserved `enum class`
+  enumerators → skipped (other reserved names are renamed: `pass` becomes
+  `pass_ "pass"`)
+- A plain struct used as a base class from ANOTHER header stays a
+  `cdef struct`, which cython crashes on; within one header it is
+  declared as a `cppclass`
 - Qualified names from unwrapped namespaces (e.g. `Eigen::Vector4f`) require
   an explicit `[typemap.substitutions]` entry; the failure is loud, not
   silent

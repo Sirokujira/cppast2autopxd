@@ -311,9 +311,9 @@ if [[ -f "$ROOT/tests/input_options/name_resolution.h" ]]; then
     grep -q 'void useIndex(Index i) except + nogil$' "$f" || bad="$bad harvest-ctypedef"
     grep -q 'void useScalar(Scalar s) except + nogil$' "$f" || bad="$bad harvest-using"
     grep -q 'void useCell(const Cell& c) except + nogil$' "$f" || bad="$bad harvest-union"
-    # a DATA MEMBER named with a Python keyword is an "Empty declarator" too
-    grep -q '^        int in_$' "$f" || bad="$bad keyword-field"
-    grep -q '^        float lambda_$' "$f" || bad="$bad keyword-field-lambda"
+    # a DATA MEMBER named with a Python keyword is declared with its C++ name
+    grep -q '^        int in_ "in"$' "$f" || bad="$bad keyword-field"
+    grep -q '^        float lambda_ "lambda"$' "$f" || bad="$bad keyword-field-lambda"
     if [[ -n "$bad" ]]; then
       printf 'NG    %-24s unexpected emission:%s\n' "$name" "$bad"; status=1
     elif [[ -n "$CYTHON" && "$CYTHON" != "skip" && -x "$CYTHON" ]]; then

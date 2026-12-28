@@ -16,7 +16,7 @@ paths: "cpp/**"
 
 ## The ledger
 
-- `FEASIBILITY.md` numbers every emission fix (#1..#62 so far). When you
+- `FEASIBILITY.md` numbers every emission fix (#1..#66 so far). When you
   fix or add a behavior, append a numbered entry with the before/after.
 
 ## Build & test
@@ -112,8 +112,11 @@ pip install ./cpp             # scikit-build + CMake packaging: builds the
   `cdef extern`; it is only for template parameter defaults), so C++
   defaults expand into one declaration per callable arity.
 - Parameter names are documentation, but cython still parses them: a
-  Python keyword (`in`) gets a `_` suffix — and so does a DATA MEMBER
-  named that way, which is an "Empty declarator" all the same.
+  Python keyword (`in`) gets a `_` suffix. For any OTHER name the suffix
+  alone is a lie cython cannot see: it needs the C++ name as well,
+  `int in_ "in"` (#63). `declareReservedNamesAndBases` does that, and
+  writes the base classes (#64); it runs last because no earlier pass can
+  read what it writes.
 - Resolution needs a leading qualifier NAME. After the angle->square pass a
   dependent name reads `vector[int]::iterator`; there is nothing to strip,
   so it skips. And a name the emitter GLUED (`shared_ptrpcl::X`) must be

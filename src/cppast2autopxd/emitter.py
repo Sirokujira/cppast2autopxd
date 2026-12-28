@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import keyword
 from dataclasses import dataclass
 from typing import List, Set
 
 from . import ir
+from .names import declared_name, safe_name
 
 _INDENT = "    "
 
@@ -74,21 +74,21 @@ def _emit_block(
     for i, entity in enumerate(block.entities):
         if i:
             lines.append("")
-        lines.extend(_emit_entity(entity, options))
+        lines.extend(_emit_entity(entity, options, block.namespace))
     return lines
 
 
-def _emit_entity(entity, options: EmitOptions) -> List[str]:
+def _emit_entity(entity, options: EmitOptions, scope: str) -> List[str]:
     if isinstance(entity, ir.Class):
-        return _emit_class(entity, options, indent=1)
+        return _emit_class(entity, options, indent=1, scope=scope)
     if isinstance(entity, ir.Enum):
-        return _emit_enum(entity, indent=1)
+        return _emit_enum(entity, indent=1, scope=scope)
     if isinstance(entity, ir.Typedef):
         if entity.raw:
             return [f"{_INDENT}ctypedef {entity.raw}"]
         return [f"{_INDENT}ctypedef {entity.underlying} {entity.name}"]
     if isinstance(entity, ir.Function):
-        name = entity.name
+        name = declared_name(entity.name, scope)
         if entity.template_params:
             name += "[" + ", ".join(entity.template_params) + "]"
         return [
@@ -97,11 +97,15 @@ def _emit_entity(entity, options: EmitOptions) -> List[str]:
                                    entity.params, options)
         ]
     if isinstance(entity, ir.Variable):
-        return [f"{_INDENT}{entity.type} {entity.name}"]
+        dims = "".join(f"[{d}]" for d in entity.array_dims)
+        name = declared_name(entity.name, scope)
+        return [f"{_INDENT}{entity.type} {name}{dims}"]
     raise TypeError(f"cannot emit {entity!r}")
 
 
-def _emit_class(cls: ir.Class, options: EmitOptions, indent: int) -> List[str]:
+def _emit_class(
+    cls: ir.Class, options: EmitOptions, indent: int, scope: str
+) -> List[str]:
     # `cdef` only introduces TOP-LEVEL declarations inside the extern block;
     # nested declarations (indent > 1) must omit it or Cython errors out.
     top = indent == 1
@@ -133,15 +137,16 @@ def _emit_class(cls: ir.Class, options: EmitOptions, indent: int) -> List[str]:
 
     lines.append(f"{pad}{cdef}cppclass {name}{bases}:")
     body: List[str] = []
+    inner = f"{scope}::{cls.name}" if scope else cls.name
 
     # Declare-before-use order: nested types first, then the typedefs that
     # commonly alias them, then constructors/fields/methods.  (C++ allows
     # members to reference types declared later in the class; Cython does
     # not, so kind-ordering is safer than source order.)
     for enum in cls.enums:
-        body.extend(_emit_enum(enum, indent + 1))
+        body.extend(_emit_enum(enum, indent + 1, inner))
     for nested in cls.nested_classes:
-        body.extend(_emit_class(nested, options, indent + 1))
+        body.extend(_emit_class(nested, options, indent + 1, inner))
     for td in cls.typedefs:
         if td.raw:
             body.append(f"{body_pad}ctypedef {td.raw}")
@@ -153,7 +158,7 @@ def _emit_class(cls: ir.Class, options: EmitOptions, indent: int) -> List[str]:
     for f in cls.fields:
         body.append(body_pad + _field_decl(f))
     for m in cls.methods:
-        name = m.name
+        name = declared_name(m.name)
         if m.template_params:
             name += "[" + ", ".join(m.template_params) + "]"
         for sig in _signatures(m.return_type, name, m.params, options,
@@ -168,7 +173,7 @@ def _emit_class(cls: ir.Class, options: EmitOptions, indent: int) -> List[str]:
     return lines
 
 
-def _emit_enum(enum: ir.Enum, indent: int) -> List[str]:
+def _emit_enum(enum: ir.Enum, indent: int, scope: str) -> List[str]:
     top = indent == 1
     pad = _INDENT * indent
     body_pad = _INDENT * (indent + 1)
@@ -180,10 +185,11 @@ def _emit_enum(enum: ir.Enum, indent: int) -> List[str]:
     if not enum.items:
         lines.append(f"{body_pad}pass")
     for item in enum.items:
+        name = declared_name(item.name, scope)
         if item.value is not None:
-            lines.append(f"{body_pad}{item.name} = {item.value}")
+            lines.append(f"{body_pad}{name} = {item.value}")
         else:
-            lines.append(f"{body_pad}{item.name}")
+            lines.append(f"{body_pad}{name}")
     return lines
 
 
@@ -191,7 +197,7 @@ def _field_decl(f: ir.Field) -> str:
     if f.raw:
         return f.raw
     dims = "".join(f"[{d}]" for d in f.array_dims)
-    return f"{f.type} {f.name}{dims}"
+    return f"{f.type} {declared_name(f.name)}{dims}"
 
 
 def _signatures(
@@ -242,8 +248,7 @@ def _one_signature(
             # Parameter names in extern declarations are documentation
             # only, but Cython still parses them: Python keywords (legal
             # C++ names like `from`) must be renamed.
-            pname = p.name + "_" if keyword.iskeyword(p.name) else p.name
-            part += f" {pname}"
+            part += f" {safe_name(p.name)}"
         part += "".join(f"[{d}]" for d in p.array_dims)
         rendered.append(part)
     sig = f"{name}({', '.join(rendered)})"

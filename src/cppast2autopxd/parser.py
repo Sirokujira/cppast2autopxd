@@ -34,12 +34,13 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field as dc_field
-from typing import List, Optional, Set
+from typing import Dict, List, Optional, Set
 
 from clang import cindex
 from clang.cindex import CursorKind, TypeKind, AccessSpecifier
 
 from . import ir
+from .names import declared_name, is_reserved, safe_name
 from .typemap import TypeMapper, UnsupportedTypeError
 
 #: C++ operator methods Cython can declare inside a cppclass.
@@ -329,6 +330,11 @@ class _Lowering:
         # type mapper so bare identifiers only resolve against what this pxd
         # really declares (plus cimports/substitutions).
         self.declared: Set[str] = mapper.known_names
+        # Records lowered so far by clang USR, so that one later used as a
+        # base can be found again.
+        self._records: Dict[str, ir.Class] = {}
+        # Class templates being lowered, outermost first.
+        self._template_depth = 0
 
     # ------------------------------------------------------------ traversal
     def visit_children(self, cursor, namespace: str) -> None:
@@ -340,9 +346,13 @@ class _Lowering:
     def _visit(self, cursor, namespace: str) -> None:
         kind = cursor.kind
         if kind == CursorKind.NAMESPACE:
-            inner = (
-                f"{namespace}::{cursor.spelling}" if namespace else cursor.spelling
-            )
+            name = cursor.spelling
+            if not name or name.startswith("("):
+                # `namespace { ... }`: its members are used as if they
+                # belonged to the enclosing namespace.
+                self.visit_children(cursor, namespace)
+                return
+            inner = f"{namespace}::{name}" if namespace else name
             # Register both the full namespace path and its top component so
             # qualified spellings strip correctly at any nesting depth.
             self.mapper.local_namespaces.add(inner)
@@ -367,12 +377,15 @@ class _Lowering:
                     and not cursor.is_anonymous()
                     and self._name_selected(cursor.spelling)
                 ):
+                    self._check_type_name(cursor.spelling)
                     self._add(namespace, self._lower_union(cursor))
             elif kind == CursorKind.CLASS_TEMPLATE:
                 if cursor.is_definition() and self._name_selected(cursor.spelling):
+                    self._check_type_name(cursor.spelling)
                     self._add(namespace, self._lower_class(cursor, template=True))
             elif kind == CursorKind.ENUM_DECL:
                 if cursor.is_definition():
+                    self._check_type_name(cursor.spelling)
                     enum = self._lower_enum(cursor)
                     if self._name_selected(enum.name) or not enum.name:
                         self._add(namespace, enum)
@@ -384,13 +397,7 @@ class _Lowering:
                     self._add(namespace, self._lower_function(cursor))
             elif kind == CursorKind.VAR_DECL:
                 if self._name_selected(cursor.spelling):
-                    self._add(
-                        namespace,
-                        ir.Variable(
-                            type=self._type(cursor.type),
-                            name=cursor.spelling,
-                        ),
-                    )
+                    self._add(namespace, self._lower_variable(cursor))
             elif kind == CursorKind.FUNCTION_TEMPLATE:
                 if self._name_selected(cursor.spelling):
                     self._add(
@@ -428,6 +435,7 @@ class _Lowering:
             if definition is not None and self._in_main_file(definition):
                 return
             if name and self._name_selected(name) and name not in self.declared:
+                self._check_type_name(name)
                 self.declared.add(name)
                 self._add(
                     namespace,
@@ -440,6 +448,7 @@ class _Lowering:
             return
         if not self._name_selected(name):
             return
+        self._check_type_name(name)
         # Explicit full specializations reuse the primary template's name;
         # emitting them would declare a duplicate plain class.
         n_targs = getattr(cursor, "get_num_template_arguments", lambda: -1)()
@@ -472,6 +481,7 @@ class _Lowering:
         # emitter's declare-before-use emission order).
         scope: Set[str] = set()
         self.mapper.push_scope(scope)
+        self._template_depth += template
         try:
             # ---- template parameters and bases
             for child in children:
@@ -505,6 +515,7 @@ class _Lowering:
                     if child.access_specifier == AccessSpecifier.PUBLIC:
                         try:
                             cls.bases.append(self._type(child.type))
+                            self._promote_base(child.type)
                         except UnsupportedTypeError as err:
                             self.module.warnings.append(
                                 f"{cursor.spelling}: dropped base class: {err}"
@@ -516,6 +527,17 @@ class _Lowering:
                     continue
                 kind = child.kind
                 try:
+                    if (
+                        kind in (
+                            CursorKind.ENUM_DECL,
+                            CursorKind.UNION_DECL,
+                            CursorKind.CLASS_DECL,
+                            CursorKind.STRUCT_DECL,
+                        )
+                        and child.is_definition()
+                        and not child.is_anonymous()
+                    ):
+                        self._check_type_name(child.spelling)
                     if kind == CursorKind.ENUM_DECL and child.is_definition():
                         enum = self._lower_enum(child, register=False)
                         cls.enums.append(enum)
@@ -544,6 +566,7 @@ class _Lowering:
                     continue
                 if child.kind in (CursorKind.TYPEDEF_DECL, CursorKind.TYPE_ALIAS_DECL):
                     try:
+                        self._check_type_name(child.spelling)
                         try:
                             underlying = self._type(
                                 child.underlying_typedef_type
@@ -563,7 +586,7 @@ class _Lowering:
                             )
                         cls.typedefs.append(td)
                         scope.add(child.spelling)
-                    except UnsupportedTypeError as err:
+                    except (UnsupportedTypeError, _SkipEntity) as err:
                         self.module.warnings.append(
                             f"{cursor.spelling}.{child.spelling}: "
                             f"skipped ({err})"
@@ -623,6 +646,7 @@ class _Lowering:
                         f"{cursor.spelling}.{child.spelling}: skipped ({reason})"
                     )
         finally:
+            self._template_depth -= template
             self.mapper.pop_scope()
 
         has_members = bool(
@@ -632,7 +656,39 @@ class _Lowering:
         cls.is_pod_struct = (
             cursor.kind == CursorKind.STRUCT_DECL and not template and not has_members
         )
+        self._records[cursor.get_usr()] = cls
         return cls
+
+    def _promote_base(self, base) -> None:
+        """Declare a plain struct as a ``cppclass`` once it has a derived
+        class: cython crashes on ``cdef cppclass Derived(SomeStruct)``."""
+        declaration = base.get_canonical().get_declaration()
+        record = self._records.get(declaration.get_usr())
+        if record is not None:
+            record.is_pod_struct = False
+
+    @staticmethod
+    def _check_type_name(name: str) -> None:
+        """Skip a type whose name is reserved.  An alias would have to be
+        applied to every use of the type as well, for a name no library
+        that is used from Python is likely to pick."""
+        if is_reserved(name):
+            raise _SkipEntity(
+                f"type name {name!r} is reserved in Cython"
+            )
+
+    def _lower_variable(self, cursor) -> ir.Variable:
+        vtype = cursor.type
+        dims: List[str] = []
+        if vtype.kind == TypeKind.INCOMPLETEARRAY:
+            dims.append("")
+            vtype = vtype.get_array_element_type()
+        while vtype.kind == TypeKind.CONSTANTARRAY:
+            dims.append(str(vtype.get_array_size()))
+            vtype = vtype.get_array_element_type()
+        return ir.Variable(
+            type=self._type(vtype), name=cursor.spelling, array_dims=dims
+        )
 
     def _lower_union(self, cursor, register: bool = True) -> ir.Class:
         """Lower a NAMED union to a fields-only ``cdef union`` declaration."""
@@ -676,7 +732,7 @@ class _Lowering:
             spelled = self._type(ftype)
         except UnsupportedTypeError:
             fp = self._function_pointer_decl(
-                ftype, cursor.spelling, source_cursor=cursor
+                ftype, declared_name(cursor.spelling), source_cursor=cursor
             )
             if fp is None or dims:
                 raise
@@ -888,7 +944,7 @@ class _Lowering:
                 spelled = self._type(atype)
             except UnsupportedTypeError:
                 fp = self._function_pointer_decl(
-                    atype, name or f"arg{i}", source_cursor=arg
+                    atype, safe_name(name) or f"arg{i}", source_cursor=arg
                 )
                 if fp is None or dims:
                     raise
@@ -934,6 +990,16 @@ class _Lowering:
         )
         for child in cursor.get_children():
             if child.kind == CursorKind.ENUM_CONSTANT_DECL:
+                if is_reserved(child.spelling) and (
+                    enum.is_scoped or self._template_depth
+                ):
+                    # Cython ignores a quoted name inside an enum class, and
+                    # a template's enumerator has no one qualified name.
+                    self.module.warnings.append(
+                        f"{name or 'enum'}.{child.spelling}: skipped "
+                        "(reserved in Cython, and it cannot be renamed here)"
+                    )
+                    continue
                 enum.items.append(
                     ir.EnumItem(
                         name=child.spelling, value=str(child.enum_value)
@@ -943,6 +1009,7 @@ class _Lowering:
 
     def _lower_typedef(self, cursor):
         name = cursor.spelling
+        self._check_type_name(name)
         ut = cursor.underlying_typedef_type
 
         # `typedef struct {...} Name;` / `typedef enum {...} Name;` — the C
@@ -1035,7 +1102,7 @@ class _Lowering:
             for j, at in enumerate(fn.argument_types()):
                 spelled = self._type(at)
                 pname = param_names[j] if j < len(param_names) else ""
-                args.append(f"{spelled} {pname}".strip())
+                args.append(f"{spelled} {safe_name(pname)}".strip())
             if fn.is_function_variadic():
                 args.append("...")
         declarator = f"(*{name})" if pointer else name

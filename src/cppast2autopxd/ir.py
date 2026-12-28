@@ -119,6 +119,8 @@ class Variable:
 
     type: str
     name: str
+    # As in Field; "" renders an array of unknown size (``int t[]``).
+    array_dims: List[str] = field(default_factory=list)
 
 
 @dataclass

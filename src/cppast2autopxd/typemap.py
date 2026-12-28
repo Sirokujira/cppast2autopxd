@@ -188,7 +188,7 @@ class TypeMapper:
 
     # ------------------------------------------------------------ internals
     def _translate(self, s: str) -> str:
-        s = _normalize_ws(s)
+        s = _normalize_ws(s).replace("(anonymous namespace)::", "")
         if not s:
             raise UnsupportedTypeError("empty type spelling")
         if "&&" in s:
@@ -393,6 +393,11 @@ def _normalize_ws(s: str) -> str:
     return s
 
 
+_POINTER_QUALIFIER_RE = re.compile(
+    r"\*\s*(?:const|volatile|__restrict(?:__)?|restrict)$"
+)
+
+
 def _split_declarators(s: str) -> Tuple[str, str]:
     """Split ``std::vector<int> *&`` into (``std::vector<int>``, ``*&``)."""
     suffix = ""
@@ -405,10 +410,10 @@ def _split_declarators(s: str) -> Tuple[str, str]:
         elif stripped.endswith("&"):
             suffix = "&" + suffix
             s = stripped[:-1]
-        elif stripped.endswith("const") and suffix:
+        elif _POINTER_QUALIFIER_RE.search(stripped):
             # `int *const` -> the pointer itself is const; Cython cannot say
-            # that, drop the qualifier.
-            s = stripped[: -len("const")]
+            # that, drop the qualifier. `*__restrict` likewise.
+            s = _POINTER_QUALIFIER_RE.sub("*", stripped)
         else:
             break
     return s.strip(), suffix

@@ -342,9 +342,9 @@ def test_name_resolution_rules(tmp_path):
     assert "void useIndex(Index i) except + nogil" in text
     assert "void useScalar(Scalar s) except + nogil" in text
     assert "void useCell(const Cell& c) except + nogil" in text
-    # a keyword-named DATA MEMBER is an "Empty declarator" too
-    assert "\n        int in_\n" in text
-    assert "\n        float lambda_\n" in text
+    # a keyword-named DATA MEMBER is declared together with its C++ name
+    assert '\n        int in_ "in"\n' in text
+    assert '\n        float lambda_ "lambda"\n' in text
 
     (tmp_path / "other_types.pxd").write_text("cdef struct Widget:\n    int id\n")
     _cython_ok(
