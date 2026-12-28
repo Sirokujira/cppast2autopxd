@@ -49,7 +49,7 @@ _SUPPORTED_OPERATORS = {
     "operator&", "operator|", "operator^", "operator<<", "operator>>",
     "operator==", "operator!=", "operator<", "operator>", "operator<=",
     "operator>=", "operator++", "operator--", "operator()", "operator[]",
-    "operator=",
+    "operator=", "operator!",
 }
 
 _WRAPPER_NAME = "__cppast2autopxd_wrapper.cpp"
@@ -249,6 +249,7 @@ def parse_header(path: str, options: ParseOptions, mapper: TypeMapper) -> ir.Mod
         )
 
     lowering = _Lowering(module, options, mapper, main_abs)
+    lowering.collect_header_types(tu.cursor)
     lowering.visit_children(tu.cursor, namespace="")
     if options.macros:
         _collect_macro_constants(tu, module, main_abs)
@@ -308,6 +309,20 @@ def _collect_macro_constants(tu, module: ir.Module, main_file: str) -> None:
         module.blocks.append(block)
 
 
+_TYPE_DECLARATIONS = (
+    CursorKind.CLASS_DECL, CursorKind.STRUCT_DECL, CursorKind.UNION_DECL,
+    CursorKind.ENUM_DECL, CursorKind.CLASS_TEMPLATE, CursorKind.TYPEDEF_DECL,
+    CursorKind.TYPE_ALIAS_DECL,
+)
+#: Declarations whose children belong to the enclosing scope of types.
+_TRANSPARENT = (
+    CursorKind.NAMESPACE, CursorKind.UNEXPOSED_DECL,
+    getattr(CursorKind, "LINKAGE_SPEC", CursorKind.UNEXPOSED_DECL),
+)
+#: The name in the type mapper's "not declared" message.
+_UNDECLARED_RE = re.compile(r"'(\w+)' is not declared in this pxd")
+
+
 class _SkipEntity(Exception):
     def __init__(self, reason: str):
         self.reason = reason
@@ -333,10 +348,25 @@ class _Lowering:
         # Records lowered so far by clang USR, so that one later used as a
         # base can be found again.
         self._records: Dict[str, ir.Class] = {}
+        # Forward declarations waiting for their definition, by USR.
+        self._forwards: Dict[str, ir.Forward] = {}
+        # Definitions already emitted at the place of a forward declaration.
+        self._hoisted: Set[str] = set()
+        # Every type name the header itself declares, wherever it does.
+        self._header_types: Set[str] = set()
         # Class templates being lowered, outermost first.
         self._template_depth = 0
 
     # ------------------------------------------------------------ traversal
+    def collect_header_types(self, cursor) -> None:
+        for child in cursor.get_children():
+            if not self._in_main_file(child):
+                continue
+            if child.kind in _TYPE_DECLARATIONS:
+                self._header_types.add(child.spelling)
+            elif child.kind in _TRANSPARENT:
+                self.collect_header_types(child)
+
     def visit_children(self, cursor, namespace: str) -> None:
         for child in cursor.get_children():
             if not self._in_main_file(child):
@@ -372,19 +402,32 @@ class _Lowering:
                     "(Cython declares only the primary template)"
                 )
             elif kind == CursorKind.UNION_DECL:
-                if (
-                    cursor.is_definition()
-                    and not cursor.is_anonymous()
+                if not cursor.is_definition():
+                    self._visit_record(cursor, namespace)
+                elif (
+                    not cursor.is_anonymous()
                     and self._name_selected(cursor.spelling)
                 ):
                     self._check_type_name(cursor.spelling)
                     self._add(namespace, self._lower_union(cursor))
             elif kind == CursorKind.CLASS_TEMPLATE:
-                if cursor.is_definition() and self._name_selected(cursor.spelling):
+                if not self._name_selected(cursor.spelling):
+                    return
+                if not cursor.is_definition():
+                    self._hoist_template(cursor, namespace)
+                elif cursor.get_usr() not in self._hoisted:
                     self._check_type_name(cursor.spelling)
                     self._add(namespace, self._lower_class(cursor, template=True))
             elif kind == CursorKind.ENUM_DECL:
-                if cursor.is_definition():
+                if not cursor.is_definition():
+                    # `enum class E : int;`: an enum depends on nothing, so
+                    # its definition can simply go here.
+                    definition = cursor.get_definition()
+                    if definition is None or not self._in_main_file(definition):
+                        return
+                    cursor = definition
+                if cursor.get_usr() not in self._hoisted or not cursor.spelling:
+                    self._hoisted.add(cursor.get_usr())
                     self._check_type_name(cursor.spelling)
                     enum = self._lower_enum(cursor)
                     if self._name_selected(enum.name) or not enum.name:
@@ -433,6 +476,7 @@ class _Lowering:
             # an opaque type so pointer/reference uses stay valid.
             definition = cursor.get_definition()
             if definition is not None and self._in_main_file(definition):
+                self._forward_declare(cursor, namespace)
                 return
             if name and self._name_selected(name) and name not in self.declared:
                 self._check_type_name(name)
@@ -458,6 +502,62 @@ class _Lowering:
                 "(Cython declares only the primary template)"
             )
         self._add(namespace, self._lower_class(cursor, template=False))
+
+    def _forward_declare(self, cursor, namespace: str) -> None:
+        """``class B;`` lets the declarations up to the definition name B."""
+        name, usr = cursor.spelling, cursor.get_usr()
+        is_specialization = getattr(
+            cursor, "get_num_template_arguments", lambda: -1)() >= 0
+        if (
+            is_specialization or usr in self._forwards or usr in self._records
+            or not self._name_selected(name) or is_reserved(name)
+        ):
+            return
+        self.declared.add(name)
+        self._forwards[usr] = ir.Forward(name=name)
+        self._add(namespace, self._forwards[usr])
+
+    def _register_record(self, cursor, cls: ir.Class) -> None:
+        usr = cursor.get_usr()
+        self._records[usr] = cls
+        if usr in self._forwards:
+            self._forwards[usr].definition = cls
+
+    def _hoist_template(self, cursor, namespace: str) -> None:
+        """``template <class T> class X;``: declare the definition here.
+
+        A template cannot be forward-declared like a class: cython crashes on
+        ``X[int]`` before it has seen the body.  Where the definition itself
+        needs a type the header declares only further down, it stays in its
+        place, and what uses X before that is skipped with a warning.
+        """
+        usr = cursor.get_usr()
+        definition = cursor.get_definition()
+        if usr in self._hoisted or is_reserved(cursor.spelling):
+            return
+        if definition is None or not self._in_main_file(definition):
+            if cursor.spelling not in self.declared:
+                self._hoisted.add(usr)
+                self._add(namespace, self._lower_class(cursor, template=True))
+            return
+        if usr in self._records:
+            return
+        declared, records = set(self.declared), dict(self._records)
+        n_warnings = len(self.module.warnings)
+        cls = self._lower_class(definition, template=True)
+        missing = {
+            name
+            for warning in self.module.warnings[n_warnings:]
+            for name in _UNDECLARED_RE.findall(warning)
+        }
+        if missing & (self._header_types - declared):
+            del self.module.warnings[n_warnings:]
+            self.declared.clear()
+            self.declared.update(declared)
+            self._records = records
+            return
+        self._hoisted.add(usr)
+        self._add(namespace, cls)
 
     # ------------------------------------------------------------- lowering
     def _lower_class(self, cursor, template: bool) -> ir.Class:
@@ -656,7 +756,7 @@ class _Lowering:
         cls.is_pod_struct = (
             cursor.kind == CursorKind.STRUCT_DECL and not template and not has_members
         )
-        self._records[cursor.get_usr()] = cls
+        self._register_record(cursor, cls)
         return cls
 
     def _promote_base(self, base) -> None:
@@ -678,7 +778,14 @@ class _Lowering:
             )
 
     def _lower_variable(self, cursor) -> ir.Variable:
-        vtype = cursor.type
+        vtype, dims = self._array_dims(cursor.type)
+        return ir.Variable(
+            type=self._type(vtype), name=cursor.spelling, array_dims=dims
+        )
+
+    @staticmethod
+    def _array_dims(vtype):
+        """``int[2][3]`` -> (``int``, ``["2", "3"]``)."""
         dims: List[str] = []
         if vtype.kind == TypeKind.INCOMPLETEARRAY:
             dims.append("")
@@ -686,15 +793,14 @@ class _Lowering:
         while vtype.kind == TypeKind.CONSTANTARRAY:
             dims.append(str(vtype.get_array_size()))
             vtype = vtype.get_array_element_type()
-        return ir.Variable(
-            type=self._type(vtype), name=cursor.spelling, array_dims=dims
-        )
+        return vtype, dims
 
     def _lower_union(self, cursor, register: bool = True) -> ir.Class:
         """Lower a NAMED union to a fields-only ``cdef union`` declaration."""
         union = ir.Class(name=cursor.spelling, is_union=True)
         if register:
             self.declared.add(cursor.spelling)
+            self._register_record(cursor, union)
         for child in cursor.get_children():
             if child.kind != CursorKind.FIELD_DECL:
                 if child.kind in (
@@ -1036,6 +1142,14 @@ class _Lowering:
             entity.name = name
             self.declared.add(name)
             return entity
+
+        element, dims = self._array_dims(ut)
+        if dims:
+            # `typedef int mat[2][3];`
+            raw = f"{self._type(element)} {name}" + "".join(
+                f"[{d}]" for d in dims)
+            self.declared.add(name)
+            return ir.Typedef(name=name, underlying="", raw=raw)
 
         try:
             underlying = self._type(ut)

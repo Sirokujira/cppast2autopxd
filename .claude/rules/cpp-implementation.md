@@ -16,7 +16,7 @@ paths: "cpp/**"
 
 ## The ledger
 
-- `FEASIBILITY.md` numbers every emission fix (#1..#66 so far). When you
+- `FEASIBILITY.md` numbers every emission fix (#1..#69 so far). When you
   fix or add a behavior, append a numbered entry with the before/after.
 
 ## Build & test
@@ -125,5 +125,12 @@ pip install ./cpp             # scikit-build + CMake packaging: builds the
 
 ## Skip discipline
 
+- What a pxd does not declare is decided on the AST, in `isLeftOut`, not by
+  matching emitted text: private members and deleted functions leave
+  silently, everything else with a `# skipped:` line (#67). A `false`
+  there for a container means its children are not visited either.
+- cppast can drop an entity it fails to parse and still exit 0 (`[libclang
+  parser] [error]` on stderr): check that log when something is missing
+  from a pxd (#68).
 - A declaration Cython cannot express becomes a `# skipped: <decl> (<why>)`
   comment — the rest of the file must stay `[cython OK]`.

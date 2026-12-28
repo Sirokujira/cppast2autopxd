@@ -1,4 +1,4 @@
-"""Reserved names, base classes and anonymous namespaces, on both backends.
+"""Declarations that have to WORK, not only parse, on both backends.
 
 cython accepting the pxd is not enough here: ``int pass_`` compiles under
 cython and then names a member the C++ class does not have.  So every case
@@ -178,3 +178,94 @@ def test_scaffold_wraps_a_reserved_method_name(tmp_path):
         cwd=tmp_path, capture_output=True, text=True,
     )
     assert proc.returncode == 0, text + proc.stderr
+
+
+def test_forward_declared_types_keep_their_members(tmp_path, backend):
+    text = _generate(backend, "forward_decls")
+    # a forward declaration nothing needs is not repeated
+    assert text.count("Unused") == 1
+    assert _call(tmp_path, "forward_decls", text, """\
+from forward_decls cimport *
+
+def f():
+    cdef Owner owner
+    cdef Part part
+    cdef Pod pod
+    cdef Either either
+    cdef Box[int] box
+    cdef list_t item
+    owner.part = &part
+    owner.pod = &pod
+    owner.either = &either
+    owner.box = &box
+    either.i = 5
+    item.next = &item
+    item.value = 6
+    pod.grid[1][2] = 7
+    return (owner.part.v, owner.pod.z, owner.either.i, owner.box.value,
+            owner.part.owner is NULL, item.next.next.value, owner.pod.grid[1][2],
+            <int> owner.mode == <int> Mode.Fast, first(&item))
+""") == "(1, 2, 5, 4, True, 6, 7, True, 6)"
+
+
+def test_modern_class_syntax(tmp_path, backend):
+    text = _generate(backend, "modern_syntax")
+    assert "cdef enum Level:" in text and text.count("cdef enum:") == 2
+    for gone in ("hidden", "secret", "noexcept", "volatile", "mutable",
+                 "final", "specialized"):
+        assert not [line for line in text.splitlines()
+                    if gone in line and "#" not in line], gone
+    assert _call(tmp_path, "modern_syntax", text, """\
+from modern_syntax cimport *
+from libcpp.functional cimport function
+
+def f():
+    cdef Impl impl
+    cdef Shape* shape = &impl
+    cdef Record record
+    cdef Defaulted[int] defaulted
+    record.cached = 3
+    defaulted.value = 9
+    return (shape.run(1), impl.quiet(), impl.vol(), not impl, True if impl else False,
+            record.cached, record.flag, defaulted.value,
+            <int> LOW, <int> HIGH, padded(1), padded(1, 2),
+            padded(1, 2, b"x"))
+""") == "(2, 3, 4, True, False, 3, 1, 9, -1, 4, 105, 6, 5)"
+
+
+def test_cppast_never_hides_what_it_leaves_out():
+    if _tool() is None:
+        pytest.skip("cppast_autopxd binary not built/installed")
+    text = _generate("cppast", "modern_syntax")
+    for name in ("member pos", "specialization of Defaulted", "variadic template count",
+                 "alias template Boxed", "function callback", "conversion operator int",
+                 "std::array"):
+        assert [line for line in text.splitlines()
+                if "# skipped:" in line and name in line], name
+
+
+def test_template_that_cannot_move_up_is_reported(tmp_path, backend):
+    """Box needs Late, declared after the first use of Box."""
+    header = tmp_path / "stuck.h"
+    header.write_text(
+        "#pragma once\n"
+        "template <class T> struct Box;\n"
+        "struct User { Box<int>* box; int id; };\n"
+        "struct Late { int v; };\n"
+        "template <class T> struct Box { Late late; T value; };\n"
+    )
+    if backend == "cppast":
+        result = generate_pxd_cppast(str(header), tool=_tool())
+    else:
+        result = generate_pxd(str(header))
+    assert any("Box" in w for w in result.warnings), result.warnings
+    (tmp_path / "stuck.pxd").write_text(result.text)
+    (tmp_path / "use.pyx").write_text(
+        "cimport stuck\n\ndef f():\n    cdef stuck.Box[int] b\n"
+        "    b.late.v = 1\n    return b.late.v\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-m", "cython", "--cplus", "-3", "use.pyx"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, result.text + proc.stderr

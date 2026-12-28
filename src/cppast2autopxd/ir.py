@@ -145,8 +145,21 @@ class Class:
     nested_classes: List["Class"] = field(default_factory=list)
 
 
+@dataclass
+class Forward:
+    """``class B;`` whose definition follows later in the same header.
+
+    Emitted only when something in between uses the name; it takes the
+    keyword (``cppclass`` / ``struct`` / ``union``) of the definition,
+    which is filled in once that has been lowered.
+    """
+
+    name: str
+    definition: Optional[Class] = None
+
+
 # Entities that may appear at namespace scope, in source order.
-TopLevel = object  # documentation alias: Class | Enum | Typedef | Function | Variable
+TopLevel = object  # documentation alias: Class | Forward | Enum | Typedef | Function | Variable
 
 
 @dataclass

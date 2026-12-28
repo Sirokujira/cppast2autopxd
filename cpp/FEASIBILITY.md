@@ -778,9 +778,45 @@ below: cross-header names (1b) and member function templates (1c).
     lost its `cdef`, was not recognised as a record.
 
     `reserved_names.h`, `base_classes.h` and `anonymous_namespace.h` gate
-    #63-#66; `tests/test_reserved_names_and_bases.py` builds a wrapper on
+    #63-#66; `tests/test_working_declarations.py` builds a wrapper on
     each with a C++ compiler, through both backends, and checks the values
     it returns, since cython alone passed `pass_`.
+
+67. ~~Class syntax Cython does not know went into the pxd~~: `= 0`,
+    `noexcept`, `volatile` and `&` after a parameter list, `mutable`,
+    `class X final` (emitted as `cdef final X:`), `Ts... ts`. Worse, some
+    of it was silent and wrong: the members of an explicit specialization
+    were appended to the primary template, those of `struct {...} pos;` to
+    the enclosing class, private static members and the `private:` part of
+    a struct were exported, deleted constructors too, and a conversion
+    operator vanished without a comment. → `isLeftOut` decides on the AST,
+    before any text exists, and leaves a `# skipped:` line where there is
+    something to report; `dropSignatureTail` keeps only `const`.
+    `operator bool`, `T=*` for defaulted template parameters,
+    `std::function` and array typedefs (`mat[2][3]` was a plain `int`) are
+    declared; `std::array` and `char16_t` are skipped. A default argument
+    containing a quote or brace no longer breaks the expansion.
+
+68. ~~`typedef enum { A, B } Name;` disappeared~~ with libclang 18: it
+    reports the enum under the typedef's name, cppast looks for that name
+    behind `enum`, logs "unexpected tokens in enum name" and drops it --
+    coverage.h's `Level` had been missing all along. And since typedef
+    names were handed to unnamed blocks in order, the next `enum { K };`
+    was called `Name`. → the enumerators are read from the header, and a
+    name goes only to the block directly before its typedef.
+
+69. ~~A forward declaration hid the definition~~: `class B;` became an
+    empty `cdef cppclass B:`, and to everything declared before the real
+    one B had no members (`a.b.v`: "Object of type 'B' has no attribute").
+    cython accepted the pxd. → `cdef cppclass B` without a body, with the
+    definition's keyword. cython crashes on that for a template in use and
+    has no such form for an enum, so those definitions move up to the
+    forward declaration; where one needs a type declared in between, the
+    lines that use it are skipped instead. (The libclang backend skipped
+    every use of such a type, with a warning; it does the same as here
+    now.)
+
+    `modern_syntax.h` and `forward_decls.h` gate #67-#69.
 
 
 ### Compilation-database mode (real PCL, verified on Linux)
