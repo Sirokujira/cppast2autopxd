@@ -1,3 +1,4 @@
 # setuptools adds only test_*.py by itself; the tests read these headers.
 recursive-include tests *.py *.h *.hpp
 include cpp/tests/input/*.h
+include cpp/tests/input_options/*.h
