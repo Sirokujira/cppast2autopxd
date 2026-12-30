@@ -49,18 +49,34 @@ pyx_scaffold.py (IR -> starting-point .pyx; never overwrites, always
    an empty body hides the later definition from everything in between.
    For a class template cython crashes on that form, so its definition is
    emitted at the forward declaration (`_hoist_template`), and enums too.
+   Inside a class the form is the same, without `cdef`.
+9. A typedef of a FUNCTION is `ctypedef void cb(int)`: the name goes before
+   the parameters. cython then warns "'cb' redeclared"; it works.
+10. A typedef that hides one of a base class (every PCL class's `Ptr`) is
+   "redeclared", an error. It is left out and its uses are written out
+   (`TypeMapper.aliases`).
+11. A method named like a type hides the type from the declarations after
+   it, so the emitter puts such methods last.
+12. `object`, `api`, `packed`, `readonly`, `nogil`, `fused` and `cppclass`
+   are fine as function names and unusable as type names
+   (`names.RESERVED_AS_TYPE`).
+13. `ssize_t` is built in, like `size_t`; posix.types does not have it.
 
 ## Name resolution discipline
 
 - Bare identifiers must resolve against `TypeMapper.known_names`/scopes;
   unknown names raise (parser warn-skips) — never pass through "on faith".
 - A QUALIFIED name whose prefix is not a local namespace still resolves
-  when its tail is already known (declared here or cimported). That is
+  when its tail was cimported (`TypeMapper.imported_names`; a tail this
+  header declares is another type: `std::exception` is not the library's
+  own `exception`). That is
   the C++-shim case: a header in its own namespace whose signatures name
   the wrapped library's types (`pclcompat::CloudCallback::connect
   (pcl::PCDGrabber<pcl::PointXYZ>*)`). Cython has no qualification for
   cimported names, so the cimport IS the statement of what the bare name
   means. Unknown tails still raise.
+- `Outer::X` resolves only to an X that the pxd declares in `Outer`
+  (`TypeMapper.members`): not to a private, skipped or later one.
 - The parser retries with the canonical spelling before giving up
   (`uindex_t` -> `unsigned int`).
 - `--namespace` is an EXACT match (`pcl` does not cover `pcl::io`), and a

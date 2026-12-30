@@ -98,7 +98,8 @@ _STD_SIMPLE: Dict[str, Tuple[str, Optional[str]]] = {
     "clock_t": ("clock_t", "from libc.time cimport clock_t"),
     "std::clock_t": ("clock_t", "from libc.time cimport clock_t"),
     "FILE": ("FILE", "from libc.stdio cimport FILE"),
-    "ssize_t": ("ssize_t", "from posix.types cimport ssize_t"),
+    # Built into Cython, like size_t.
+    "ssize_t": ("ssize_t", None),
 }
 
 #: stdint types -> libc.stdint cimport (all families libc/stdint.pxd covers).
@@ -163,8 +164,16 @@ class TypeMapper:
     # through: it would produce a pxd Cython rejects, so it raises instead
     # (the parser then skips the enclosing declaration with a warning).
     known_names: Set[str] = field(default_factory=set)
+    # The part of ``known_names`` that came in via cimports.
+    imported_names: Set[str] = field(default_factory=set)
     # Scope stack for template parameters and class-local names.
     scopes: List[Set[str]] = field(default_factory=list)
+    # The type members of every class declared here, by dotted path
+    # ("Outer.Inner"), so that ``Outer::X`` only resolves to an X that the
+    # pxd declares.  A class not in here was cimported: nothing is known.
+    members: Dict[str, Set[str]] = field(default_factory=dict)
+    # Class-local names to write out: name -> Cython type.
+    aliases: List[Dict[str, str]] = field(default_factory=list)
 
     # ------------------------------------------------------------------ API
     def cython_type(self, spelling: str) -> str:
@@ -361,6 +370,8 @@ class TypeMapper:
         if not parts:
             raise UnsupportedTypeError(f"could not resolve type {name!r}")
         head = parts[0]
+        if len(parts) == 1 and self.aliases and head in self.aliases[-1]:
+            return self.aliases[-1][head]
         if not self._is_known(head):
             # A qualifier that is not a local namespace still resolves when
             # the unqualified name is one this pxd knows -- the case of a
@@ -369,16 +380,25 @@ class TypeMapper:
             # (pcl::PCDGrabber<pcl::PointXYZ>*)`). Cython has no namespace
             # qualification for cimported names anyway: the cimport IS the
             # statement of what the bare name means. Only the tail is
-            # accepted, and only when it is already known, so an unknown
-            # type still raises and the caller still skips with a warning.
-            if len(parts) > 1 and self._is_known(parts[-1]):
+            # accepted, and only when a cimport brought it in: a name the
+            # header declares itself is a different type (std::exception is
+            # not the library's own `exception`), so that still raises and
+            # the caller still skips with a warning.
+            if len(parts) > 1 and parts[-1] in self.imported_names:
                 return parts[-1]
             raise UnsupportedTypeError(
                 f"{name!r} is not declared in this pxd: wrap its header, "
                 "add a [typemap.substitutions] entry, or bring it in via "
                 "extra cimports"
             )
-        return ".".join(parts)
+        path = head
+        for part in parts[1:]:
+            if part not in self.members.get(path, {part}):
+                raise UnsupportedTypeError(
+                    f"{path}.{part} is not declared in this pxd"
+                )
+            path += f".{part}"
+        return path
 
 
 # ---------------------------------------------------------------- helpers

@@ -68,6 +68,7 @@ def generate_pxd(
     # Names brought in by user-supplied cimport lines are declarable.
     for line in extra_cimports or []:
         mapper.known_names.update(_imported_names(line))
+    mapper.imported_names.update(mapper.known_names)
     options = ParseOptions(
         include_dirs=list(include_dirs or []),
         defines=list(defines or []),

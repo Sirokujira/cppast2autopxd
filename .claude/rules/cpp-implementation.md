@@ -16,7 +16,7 @@ paths: "cpp/**"
 
 ## The ledger
 
-- `FEASIBILITY.md` numbers every emission fix (#1..#69 so far). When you
+- `FEASIBILITY.md` numbers every emission fix (#1..#74 so far). When you
   fix or add a behavior, append a numbered entry with the before/after.
 
 ## Build & test
@@ -94,7 +94,8 @@ pip install ./cpp             # scikit-build + CMake packaging: builds the
 ## Name and spelling rules (#56)
 
 - A QUALIFIED name from another namespace resolves to its bare tail when
-  that tail is cimported or declared in the file — Cython has no
+  that tail is cimported, or declared in the file under that very
+  namespace (#74: `typename Cloud::Ptr` is not this class's Ptr) — Cython has no
   qualification for a cimported name, so the cimport IS the statement of
   what the bare name means. An unknown tail is never guessed: the
   declaration becomes a `# skipped:` comment naming the reason.

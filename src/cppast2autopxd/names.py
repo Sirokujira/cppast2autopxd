@@ -17,8 +17,19 @@ RESERVED = frozenset(keyword.kwlist) | {
 }
 
 
+#: Words Cython reads as something else where a type is expected, though a
+#: function or a member may have them as its name.
+RESERVED_AS_TYPE = RESERVED | {
+    "object", "api", "readonly", "packed", "nogil", "fused", "cppclass",
+}
+
+
 def is_reserved(name: str) -> bool:
     return name in RESERVED
+
+
+def is_reserved_type(name: str) -> bool:
+    return name in RESERVED_AS_TYPE
 
 
 def safe_name(name: str) -> str:

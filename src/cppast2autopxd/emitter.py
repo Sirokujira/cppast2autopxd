@@ -70,7 +70,11 @@ def emit_module(
 def _unused_forwards(module: ir.Module, options: EmitOptions) -> Set[int]:
     """ids of the forward declarations nothing needs: no declaration
     between them and the definition mentions the name."""
-    order = [(b.namespace, e) for b in module.blocks for e in b.entities]
+    return _unused_in(
+        [(b.namespace, e) for b in module.blocks for e in b.entities], options)
+
+
+def _unused_in(order, options: EmitOptions) -> Set[int]:
     unused: Set[int] = set()
     for i, (_, forward) in enumerate(order):
         if not isinstance(forward, ir.Forward):
@@ -185,7 +189,14 @@ def _emit_class(
     # not, so kind-ordering is safer than source order.)
     for enum in cls.enums:
         body.extend(_emit_enum(enum, indent + 1, inner))
+    unused = _unused_in([(inner, n) for n in cls.nested_classes], options)
     for nested in cls.nested_classes:
+        if id(nested) in unused:
+            continue
+        if isinstance(nested, ir.Forward):
+            body.append(f"{body_pad}{_record_keyword(nested.definition)} "
+                        f"{nested.name}")
+            continue
         body.extend(_emit_class(nested, options, indent + 1, inner))
     for td in cls.typedefs:
         if td.raw:
@@ -195,9 +206,14 @@ def _emit_class(
     for ctor in cls.constructors:
         for sig in _signatures("", cls.name, ctor.params, options):
             body.append(body_pad + sig)
-    for f in cls.fields:
+    # `DepthMap& DepthMap();` hides the type from what follows it.
+    types = set(re.findall(r"\w+", " ".join(
+        [f"{f.type} {f.raw}" for f in cls.fields]
+        + [m.return_type for m in cls.methods]
+        + [f"{p.type} {p.raw}" for m in cls.methods for p in m.params])))
+    for f in sorted(cls.fields, key=lambda f: f.name in types):
         body.append(body_pad + _field_decl(f))
-    for m in cls.methods:
+    for m in sorted(cls.methods, key=lambda m: m.name in types):
         name = declared_name(m.name)
         if m.template_params:
             name += "[" + ", ".join(m.template_params) + "]"
