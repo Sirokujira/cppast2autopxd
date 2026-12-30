@@ -817,6 +817,31 @@ below: cross-header names (1b) and member function templates (1c).
     now.)
 
     `modern_syntax.h` and `forward_decls.h` gate #67-#69.
+70. ~~`typedef void cb(int);` came out as `ctypedef void(int cb)`~~: a
+    typedef of a function, not of a pointer to one (event2/http.h, yaml.h),
+    has no `(*` for the name to stand behind. Now `ctypedef void cb(int)`.
+71. ~~`<sys/types.h>` became `from posix.sys.types cimport sys.types`~~:
+    neither that nor any other cimport derived from a posix header's name
+    exists. The names of posix.types are imported where they are used.
+    Also: `template <typename>` is `[Unnamed0]` instead of `[]`; operators
+    `&&`, `||`, `<=>`, `new`, `delete`, `co_await` and `""` are skipped.
+72. ~~A public declaration that names a private type was emitted~~ (json's
+    `map[Value.CZString, Value]`), and so was a typedef that hides one of
+    a base class, which cython calls redeclared (pcl/point_representation.h).
+    The first is skipped; the second is too, and its uses are written out:
+    `shared_ptr[Derived[T]] makeShared()`.
+73. ~~A forward declaration inside a class hid the definition~~, as #69 at
+    file level: `cppclass const_iterator` without a body now. And a type
+    called `object`, `api`, `packed`... is skipped: cython reads the word
+    as something else where it expects a type (z3++.h).
+74. ~~A qualified name resolved to any declaration with the same last
+    name~~: `typename CloudT::Ptr` became the Ptr of the class at hand and
+    `std::exception` the library's own `exception`, silently the wrong
+    type. Now the qualifier has to be the namespace that declares it (or
+    the name cimported). What uses a skipped typedef is skipped as well.
+    `real_world.h` gates #70-#74. Not fixable here: cppast fails to parse
+    `const DepthMap &DepthMap() const;` (a method named like the type it
+    returns) and drops it, with an error on stderr.
 
 
 ### Compilation-database mode (real PCL, verified on Linux)

@@ -16,7 +16,7 @@ Downstream consumer: `python-pcl_skbuild` (PCL wrapper pxd files).
 ```sh
 # Python implementation
 pip install -e .[test]              # needs a system clang (builtin headers)
-pytest                              # 67-test suite
+pytest                              # needs cython; ~1.5 min
 pytest tests/test_cython_compile.py -v   # ground truth: cython accepts output
 cppast2autopxd tests/headers/rectangle.hpp --namespace shapes  # smoke
 

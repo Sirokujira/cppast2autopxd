@@ -157,6 +157,9 @@ private:
     // #64: public bases by qualified class name (`ns::Outer::Inner`), as C++
     // spells them. Written into the class headers by the last pass.
     std::map<std::string, std::vector<std::string>> classBases;
+    // Types declared in a private or protected section, by the C++ path of
+    // the class: public declarations may name them, a pxd cannot.
+    mutable std::map<std::string, std::vector<std::string>> hiddenTypes;
     bool isEnumClassInFlag;
     bool isAnonymous;
     int indentCount;
@@ -1193,22 +1196,37 @@ public:
         // the C++-shim case the Python implementation resolves through the
         // cimport: Cython has no qualification for a cimported name, so the
         // cimport IS the statement of what the bare name means. A qualified
-        // name whose TAIL is already known — cimported (including via
-        // --extra_cimport) or declared in this file — becomes that bare name;
+        // name whose TAIL was cimported (including via --extra_cimport), or
+        // that this file declares under that qualifier, becomes that bare name;
         // an unknown tail is left alone for the skip pass below to comment
         // out with a reason, never silently mangled.
         {
-            std::vector<std::string> knownNames = importedNames;
+            const std::vector<std::string>& knownNames = importedNames;
             std::vector<std::string> lines;
             {
                 std::string line;
                 std::istringstream iss(rest);
                 while(std::getline(iss, line)) lines.push_back(line);
             }
-            // names declared HERE are equally usable bare
+            // Names declared HERE are equally usable bare, but only under
+            // the namespace that declares them (#74): `std::exception` is not
+            // the library's own `exception`, nor `typename Cloud::Ptr` the
+            // Ptr of the class at hand.
+            std::vector<std::pair<std::string, std::string>> declaredNames;
+            std::string ns;
             for(const auto& l : lines)
             {
                 std::string t = l;
+                if(t.rfind("cdef extern from", 0) == 0)
+                {
+                    size_t k = t.find(" namespace \"");
+                    ns.clear();
+                    if(k != std::string::npos)
+                        ns = t.substr(k + 12, t.find('"', k + 12) - k - 12);
+                    continue;
+                }
+                if(t.rfind("    ", 0) != 0 || t.size() < 5 || t[4] == ' ')
+                    continue;                      // a member, not of a namespace
                 size_t p0 = 0; while(p0 < t.size() && t[p0] == ' ') p0++;
                 t = t.substr(p0);
                 // a `ctypedef <anything> NAME` binds its LAST token, and a
@@ -1226,7 +1244,7 @@ public:
                     while(e > 0 && !(std::isalnum((unsigned char)t[e-1]) || t[e-1]=='_')) e--;
                     size_t b = e;
                     while(b > 0 && (std::isalnum((unsigned char)t[b-1]) || t[b-1]=='_')) b--;
-                    if(e > b) knownNames.push_back(t.substr(b, e - b));
+                    if(e > b) declaredNames.push_back({ns, t.substr(b, e - b)});
                     continue;
                 }
                 static const char* heads[] = { "cdef cppclass ", "cdef struct ",
@@ -1240,11 +1258,22 @@ public:
                     size_t b = hl, e = b;
                     while(e < t.size() &&
                           (std::isalnum((unsigned char)t[e]) || t[e] == '_')) e++;
-                    if(e > b) knownNames.push_back(t.substr(b, e - b));
+                    if(e > b) declaredNames.push_back({ns, t.substr(b, e - b)});
                     break;
                 }
             }
 
+            auto isDeclaredIn = [&](std::string scope, const std::string& name) {
+                if(scope.rfind("::", 0) == 0) scope.erase(0, 2);
+                for(const auto& d : declaredNames)
+                    if(d.second == name && !scope.empty() &&
+                       (d.first == scope ||
+                        (d.first.size() > scope.size() + 2 &&
+                         d.first.compare(d.first.size() - scope.size() - 2, std::string::npos,
+                                         "::" + scope) == 0)))
+                        return true;
+                return false;
+            };
             auto isIdentChar = [](char c) {
                 return std::isalnum((unsigned char)c) || c == '_';
             };
@@ -1287,8 +1316,9 @@ public:
                     while(te < l.size() && isIdentChar(l[te])) te++;
                     std::string tail = l.substr(tb, te - tb);
                     if(leadingSegment && !tail.empty() &&
-                       std::find(knownNames.begin(), knownNames.end(), tail)
-                           != knownNames.end())
+                       (std::find(knownNames.begin(), knownNames.end(), tail)
+                            != knownNames.end() ||
+                        isDeclaredIn(l.substr(start, last - start), tail)))
                     {
                         l = l.substr(0, start) + tail + l.substr(te);
                         continue;
@@ -1362,6 +1392,16 @@ public:
                             if(op[len - 1] == '=' || s.compare(k, 2, "->") == 0)
                                 return true;
                         }
+                    }
+                    for(const char* op : {"&&", "||", "<=>", "\"\""})
+                        if(s.compare(k, std::char_traits<char>::length(op), op) == 0)
+                            return true;
+                    for(const char* op : {"new", "delete", "co_await"})
+                    {
+                        const size_t len = std::char_traits<char>::length(op);
+                        if(k > pos + 8 && s.compare(k, len, op) == 0 &&
+                           (k + len >= s.size() || !isNameChar(s[k + len])))
+                            return true;
                     }
                     pos = s.find("operator", pos + 8);
                 }
@@ -2003,6 +2043,19 @@ public:
             }
         }
 
+        // <sys/types.h> names (`ssize_t` is built into Cython).
+        for(const char* sym : {"blkcnt_t", "blksize_t", "clockid_t", "dev_t", "gid_t",
+                               "id_t", "ino_t", "mode_t", "nlink_t", "off_t", "pid_t",
+                               "sigset_t", "suseconds_t", "timer_t", "uid_t"})
+        {
+            const std::string name = sym;
+            if(std::find(importedNames.begin(), importedNames.end(), name) != importedNames.end() ||
+               !usesType(rest, name) || rest.find(" " + name + "\n") != std::string::npos)
+                continue;
+            importLines.push_back("from posix.types cimport " + name);
+            importedNames.push_back(name);
+        }
+
         // `std::function<void(int)>`; <functional> exports nothing by its own
         // name, so the include mapping never imports it.
         if(usesTemplate(rest, "function") &&
@@ -2048,9 +2101,55 @@ private:
         return false;
     }
 
+    // Words Cython reads as something else where a type is expected.
+    static bool isReservedTypeName(const std::string& name)
+    {
+        for(const char* r : {"object", "api", "readonly", "packed", "nogil", "fused", "cppclass"})
+            if(name == r) return true;
+        return isReservedName(name);
+    }
+
     static bool isNameChar(char c)
     {
         return std::isalnum((unsigned char)c) || c == '_';
+    }
+
+    // Where `name` stands as a type in a declaration, from `from` on: it is
+    // followed by a declarator, or is a parameter or template argument that
+    // has no name. A member or parameter called the same is neither.
+    static size_t findTypeUse(const std::string& s, const std::string& name, size_t from = 0)
+    {
+        for(size_t k = s.find(name, from); k != std::string::npos; k = s.find(name, k + 1))
+        {
+            size_t e = k + name.size();
+            if((k > 0 && (isNameChar(s[k-1]) || s[k-1] == '.')) ||
+               (e < s.size() && isNameChar(s[e])))
+                continue;
+            while(e < s.size() && s[e] == ' ') ++e;
+            if(e >= s.size()) continue;
+            if(isNameChar(s[e]) || s[e] == '*' || s[e] == '&' || s[e] == '.') return k;
+            size_t b = k; while(b > 0 && s[b-1] == ' ') --b;
+            if(b >= 5 && s.compare(b - 5, 5, "const") == 0)
+            { b -= 5; while(b > 0 && s[b-1] == ' ') --b; }
+            if((s[e] == ',' || s[e] == ')' || s[e] == ']' || s[e] == '[') &&
+               (b == 0 || s[b-1] == '(' || s[b-1] == ',' || s[b-1] == '['))
+                return k;
+        }
+        return std::string::npos;
+    }
+
+    static bool usesType(const std::string& text, const std::string& name)
+    {
+        std::string line;
+        std::istringstream iss(text);
+        while(std::getline(iss, line))
+        {
+            const size_t f = line.find_first_not_of(' ');
+            if(f != std::string::npos && line[f] != '#' &&
+               findTypeUse(line, name) != std::string::npos)
+                return true;
+        }
+        return false;
     }
 
     // `name[` as a whole word, outside comments' reach: a template in use.
@@ -2144,7 +2243,18 @@ private:
             return true;
         };
         if(e.kind() == kind::access_specifier_t) return false;
-        if(info.access != cppast::cpp_public) return true;
+        if(info.access != cppast::cpp_public)
+        {
+            if(e.kind() == kind::class_t || e.kind() == kind::class_template_t ||
+               e.kind() == kind::enum_t || e.kind() == kind::type_alias_t)
+            {
+                const std::string path = pathOf(e);
+                const size_t cut = path.rfind("::");
+                if(cut != std::string::npos)
+                    hiddenTypes[path.substr(0, cut)].push_back(e.name());
+            }
+            return true;
+        }
         switch(e.kind())
         {
             case kind::class_template_specialization_t:
@@ -2433,6 +2543,23 @@ private:
             for(const auto& l : it.lines) { text += l; text += "\n"; }
     }
 
+    // The C++ path of a declaration: `ns::Outer::Name`.
+    static std::string pathOf(const cppast::cpp_entity& e)
+    {
+        std::string path = e.name();
+        for(auto parent = e.parent(); parent; parent = parent.value().parent())
+        {
+            const cppast::cpp_entity& p = parent.value();
+            // The class inside a template proxy repeats the proxy's name.
+            bool names = p.kind() == cppast::cpp_entity_kind::namespace_t ||
+                         p.kind() == cppast::cpp_entity_kind::class_template_t ||
+                         (p.kind() == cppast::cpp_entity_kind::class_t &&
+                          !cppast::is_templated(p));
+            if(names && !p.name().empty()) path = p.name() + "::" + path;
+        }
+        return path;
+    }
+
     // #64: remember the public bases of a class definition. The header line
     // is written from code-generator tokens, which stop at the class name.
     void recordBases(const cppast::cpp_entity& e)
@@ -2448,18 +2575,7 @@ private:
             if(b.access_specifier() == cppast::cpp_public)
                 bases.push_back(cppast::to_string(b.type()));
         if(bases.empty()) return;
-        std::string path = e.name();
-        for(auto parent = e.parent(); parent; parent = parent.value().parent())
-        {
-            const cppast::cpp_entity& p = parent.value();
-            // The class inside a template proxy repeats the proxy's name.
-            bool names = p.kind() == cppast::cpp_entity_kind::namespace_t ||
-                         p.kind() == cppast::cpp_entity_kind::class_template_t ||
-                         (p.kind() == cppast::cpp_entity_kind::class_t &&
-                          !cppast::is_templated(p));
-            if(names && !p.name().empty()) path = p.name() + "::" + path;
-        }
-        classBases[path] = bases;
+        classBases[pathOf(e)] = bases;
     }
 
     // C++ base spelling -> Cython: `a::V<int>` -> `V[int]`.
@@ -2509,16 +2625,24 @@ private:
             size_t n = 0; while(n < l.size() && l[n] == ' ') ++n; return n;
         };
 
-        struct Scope { size_t indent; std::string kind, name; bool isTemplate; };
+        struct Scope
+        {
+            size_t indent; std::string kind, name; bool isTemplate;
+            std::vector<std::string> hidden;               // see hiddenTypes
+            std::vector<std::string> inherited;            // typedefs of its bases
+            std::map<std::string, std::string> writtenOut; // see #72
+        };
+        std::map<std::string, std::vector<std::string>> typedefsOf;   // by class
         std::vector<Scope> scopes;
         std::string ns;
         std::vector<std::string> out;
         std::map<std::string, size_t> headerOf;           // record -> line in out
         std::map<std::string, std::string> aliasOf;       // ctypedef -> its type
         std::vector<std::string> droppedTypes;
+        std::vector<std::string> fileHidden;              // skipped typedefs
         size_t dropDeeperThan = std::string::npos;
 
-        for(const auto& l : lines)
+        for(std::string l : lines)
         {
             size_t ind = indentOf(l);
             std::string t = l.substr(ind);
@@ -2547,13 +2671,27 @@ private:
                 out.push_back(l);
                 continue;
             }
+            if(t.rfind("# skipped: ctypedef ", 0) == 0)
+            {
+                // What names the typedef cannot be declared either.
+                size_t e = t.rfind("  ("), b = t.find("(*");
+                if(b != std::string::npos && b < e)
+                    e = b = b + 2;
+                else
+                    b = e;
+                while(e < t.size() && isNameChar(t[e])) ++e;
+                while(b > 0 && isNameChar(t[b-1])) --b;
+                const std::string name = t.substr(b, e - b);
+                if(!name.empty() && std::find(known.begin(), known.end(), name) == known.end())
+                    (scopes.empty() ? fileHidden : scopes.back().hidden).push_back(name);
+            }
             if(t[0] == '#' || t[0] == '@') { out.push_back(l); continue; }
 
             // ---- block headers
             if(t.back() == ':')
             {
                 std::string h = t.rfind("cdef ", 0) == 0 ? t.substr(5) : t;
-                Scope sc{ind, "", "", false};
+                Scope sc{ind, "", "", false, {}, {}, {}};
                 for(const char* k : {"enum class", "enum", "cppclass", "struct", "union"})
                 {
                     std::string kw = k;
@@ -2564,7 +2702,7 @@ private:
                 size_t e = b; while(e < h.size() && isNameChar(h[e])) ++e;
                 sc.name = h.substr(b, e - b);
                 sc.isTemplate = e < h.size() && h[e] == '[';
-                if(isReservedName(sc.name))
+                if(isReservedTypeName(sc.name))
                 {
                     skip(t.substr(0, t.size() - 1), "a type name reserved in Cython");
                     droppedTypes.push_back(sc.name);
@@ -2575,6 +2713,7 @@ private:
                 std::string path = ns;
                 for(const auto& s : scopes) path += (path.empty() ? "" : "::") + s.name;
                 path += (path.empty() ? "" : "::") + sc.name;
+                if(hiddenTypes.count(path)) sc.hidden = hiddenTypes[path];
                 auto found = classBases.find(path);
                 if(found != classBases.end() && (sc.kind == "cppclass" || sc.kind == "struct"))
                 {
@@ -2598,6 +2737,7 @@ private:
                         }
                         list += (list.empty() ? "" : ", ") + base;
                         while(aliasOf.count(head)) head = aliasOf[head];
+                        for(const auto& td : typedefsOf[head]) sc.inherited.push_back(td);
                         auto hdr = headerOf.find(head);
                         if(hdr != headerOf.end())
                         {
@@ -2620,6 +2760,7 @@ private:
                 {
                     known.push_back(sc.name);
                     headerOf[sc.name] = out.size();
+                    typedefsOf[sc.name] = sc.inherited;
                 }
                 out.push_back(line);
                 scopes.push_back(sc);
@@ -2652,6 +2793,48 @@ private:
                     skip(t, "uses " + hit + ", a type name reserved in Cython");
                     continue;
                 }
+            }
+
+            // ---- a use of a type this class hides, or had to write out
+            {
+                std::string hit;
+                bool rewritten = false;
+                for(const auto& h : fileHidden)
+                    if(findTypeUse(t, h) != std::string::npos &&
+                       std::find(known.begin(), known.end(), h) == known.end())
+                        hit = h;
+                for(const auto& s : scopes)
+                {
+                    auto find = [&](const std::string& name, size_t from) {
+                        const size_t q = findTypeUse(t, s.name + "." + name, from);
+                        return q != std::string::npos ? q : findTypeUse(t, name, from);
+                    };
+                    for(const auto& h : s.hidden)
+                        if(find(h, 0) != std::string::npos) hit = h;
+                    for(const auto& w : s.writtenOut)
+                        for(size_t at = find(w.first, 0); at != std::string::npos;
+                            at = find(w.first, at + w.second.size()))
+                        {
+                            const size_t len = w.first.size() +
+                                (t.compare(at, s.name.size() + 1, s.name + ".") == 0
+                                     ? s.name.size() + 1 : 0);
+                            t.replace(at, len, w.second);
+                            rewritten = true;
+                        }
+                }
+                if(!hit.empty())
+                {
+                    skip(t, "uses " + hit + ", which this pxd does not declare");
+                    if(t.rfind("ctypedef ", 0) == 0)
+                    {
+                        size_t b = t.size();
+                        while(b > 0 && isNameChar(t[b-1])) --b;
+                        (scopes.empty() ? fileHidden : scopes.back().hidden)
+                            .push_back(t.substr(b));
+                    }
+                    continue;
+                }
+                if(rewritten) l = lead + t;
             }
 
             const bool inEnum = !scopes.empty() && scopes.back().kind.rfind("enum", 0) == 0;
@@ -2687,11 +2870,32 @@ private:
             const std::string name = t.substr(b, e - b);
             if(t.rfind("ctypedef ", 0) == 0)
             {
-                if(isReservedName(name))
+                if(isReservedTypeName(name))
                 {
                     skip(t, "a type name reserved in Cython");
                     droppedTypes.push_back(name);
                     continue;
+                }
+                if(!scopes.empty())
+                {
+                    // #72: cython takes this for a second declaration of the
+                    // base class's typedef (every PCL class has its own Ptr).
+                    Scope& sc = scopes.back();
+                    if(std::find(sc.inherited.begin(), sc.inherited.end(), name)
+                       != sc.inherited.end())
+                    {
+                        skip(t, "a base class has a typedef of this name; "
+                                "its uses are written out");
+                        if(open_ == std::string::npos && e == t.size())
+                        {
+                            std::string type = t.substr(9, b - 9);
+                            while(!type.empty() && type.back() == ' ') type.pop_back();
+                            sc.writtenOut[name] = type;
+                        }
+                        else sc.hidden.push_back(name);
+                        continue;
+                    }
+                    typedefsOf[sc.name].push_back(name);
                 }
                 known.push_back(name);
                 size_t f = 9; while(f < t.size() && isNameChar(t[f])) ++f;
@@ -2720,6 +2924,37 @@ private:
             }
             out.push_back(lead + t.substr(0, b) + name + "_ \"" + scope + name + "\"" +
                           t.substr(e));
+        }
+
+        // #73: `class X;` in a class, defined further down in it: an empty
+        // body would hide the definition, a header alone does not.
+        for(size_t i = 0; i + 1 < out.size(); ++i)
+        {
+            const size_t ind = indentOf(out[i]);
+            const std::string t = out[i].substr(ind);
+            if(ind <= 4 || t.back() != ':' || (t.rfind("cppclass ", 0) != 0 && t.rfind("struct ", 0) != 0) ||
+               out[i+1] != std::string(ind + 4, ' ') + "pass")
+                continue;
+            std::string name = t.substr(t.find(' ') + 1);
+            name.erase(std::min(name.find_first_of("(:[ "), name.size()));
+            bool used = false;
+            for(size_t j = i + 2; j < out.size(); ++j)
+            {
+                const size_t k = indentOf(out[j]);
+                if(k >= out[j].size()) continue;
+                if(k < ind) break;
+                const std::string h = out[j].substr(k);
+                size_t n = k == ind && h.back() == ':' ? h.find(' ') : std::string::npos;
+                if(n != std::string::npos && (h.rfind("cppclass ", 0) == 0 || h.rfind("struct ", 0) == 0) &&
+                   h.compare(n + 1, name.size(), name) == 0 && !isNameChar(h[n + 1 + name.size()]))
+                {
+                    out.erase(out.begin() + i, out.begin() + i + 2);
+                    if(used)
+                        out.insert(out.begin() + i, std::string(ind, ' ') + h.substr(0, n + 1) + name);
+                    break;
+                }
+                used = used || out[j].find(name) != std::string::npos;
+            }
         }
 
         // A body left with nothing but comments still needs a statement.
@@ -3080,7 +3315,17 @@ private:
 
         // `std::` is not used in Cython; the matching type is cimported plain
         // (e.g. `from libcpp.string cimport string`). Strip the qualifier.
-        myReplace(s, "std::", "");
+        // Not where the header declares a class of the same name: what stays
+        // qualified does not resolve, and is reported (#74).
+        for(size_t k = s.find("std::"); k != std::string::npos; k = s.find("std::", k))
+        {
+            size_t e = k + 5; while(e < s.size() && isNameChar(s[e])) ++e;
+            if(std::find(currentClassNames.begin(), currentClassNames.end(),
+                         s.substr(k + 5, e - k - 5)) != currentClassNames.end())
+                k = e;
+            else
+                s.erase(k, 5);
+        }
         return s;
     }
 
@@ -3440,14 +3685,9 @@ private:
                 // 'posix header check'
                 if(std::string::npos != importDef.find(*itr))
                 {
-                    std::string repace_posix_import_header = *itr;
-                    myReplace(repace_posix_import_header, "<", "");
-                    myReplace(repace_posix_import_header, ">", "");
-
-                    std::string repace_posix_import = "from posix." + repace_posix_import_header + " " + "cimport " + repace_posix_import_header;
-                    myReplace(importDef, *itr, repace_posix_import);
-                    isStandard = true;
-                    break;
+                    // `from posix.sys.types cimport sys.types` never was
+                    // valid; posix.types is imported by the names used.
+                    return retStr;
                 }
             }
             // end
@@ -3482,6 +3722,9 @@ private:
             std::cout << "type_alias_t";
             std::cout << "\n";
 
+            const bool isFunctionType =
+                static_cast<const cppast::cpp_type_alias&>(e).underlying_type().kind()
+                == cppast::cpp_type_kind::function_t;
             {
                 // `typedef int mat[2][3];`: the token loop below loses the
                 // dimensions, which made `mat` a plain int.
@@ -3626,6 +3869,13 @@ private:
                     std::string tmpPunctuation = sb->GetString();
                     if(tmpPunctuation == "(")
                     {
+                        // `typedef void cb(int);`: no `(*` for the name to
+                        // stand behind, it goes before the parameters.
+                        if(isFunctionType && !isCallbackDefine)
+                        {
+                            typeCallbackDefineName += " " + typeIdentifierName;
+                            isCallbackDefine = true;
+                        }
                         isPunctuation = true;
                         typeCallbackDefineName += tmpPunctuation;
                     }
@@ -4011,7 +4261,7 @@ private:
             // leave it out do not compile.
             {
                 std::string list;
-                bool named = true;
+                int index = 0;
                 for(const auto& p : static_cast<const cppast::cpp_class_template&>(e).parameters())
                 {
                     bool hasDefault = false;
@@ -4019,10 +4269,13 @@ private:
                         hasDefault = bool(static_cast<const cppast::cpp_template_type_parameter&>(p).default_type());
                     else if(p.kind() == cppast::cpp_entity_kind::non_type_template_parameter_t)
                         hasDefault = bool(static_cast<const cppast::cpp_non_type_template_parameter&>(p).default_value());
-                    named = named && !p.name().empty();
-                    list += (list.empty() ? "" : ", ") + p.name() + (hasDefault ? "=*" : "");
+                    // `template <typename, typename = void>`
+                    list += (list.empty() ? "" : ", ") +
+                            (p.name().empty() ? "Unnamed" + std::to_string(index) : p.name()) +
+                            (hasDefault ? "=*" : "");
+                    ++index;
                 }
-                if(named) classTemplateDefineName = "[" + list + "]";
+                classTemplateDefineName = "[" + list + "]";
             }
 
             // first line

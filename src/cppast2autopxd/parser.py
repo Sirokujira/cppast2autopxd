@@ -40,7 +40,7 @@ from clang import cindex
 from clang.cindex import CursorKind, TypeKind, AccessSpecifier
 
 from . import ir
-from .names import declared_name, is_reserved, safe_name
+from .names import declared_name, is_reserved, is_reserved_type, safe_name
 from .typemap import TypeMapper, UnsupportedTypeError
 
 #: C++ operator methods Cython can declare inside a cppclass.
@@ -49,7 +49,13 @@ _SUPPORTED_OPERATORS = {
     "operator&", "operator|", "operator^", "operator<<", "operator>>",
     "operator==", "operator!=", "operator<", "operator>", "operator<=",
     "operator>=", "operator++", "operator--", "operator()", "operator[]",
-    "operator=", "operator!",
+    "operator=", "operator!", "operator~", "operator,",
+}
+
+_RECORDS = {
+    CursorKind.CLASS_DECL, CursorKind.STRUCT_DECL, CursorKind.UNION_DECL,
+    CursorKind.CLASS_TEMPLATE,
+    CursorKind.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION,
 }
 
 _WRAPPER_NAME = "__cppast2autopxd_wrapper.cpp"
@@ -356,6 +362,10 @@ class _Lowering:
         self._header_types: Set[str] = set()
         # Class templates being lowered, outermost first.
         self._template_depth = 0
+        # Names of the classes being lowered, outermost first.
+        self._class_path: List[str] = []
+        # Typedefs a class declares or inherits, by dotted path.
+        self._typedef_names: Dict[str, Set[str]] = {}
 
     # ------------------------------------------------------------ traversal
     def collect_header_types(self, cursor) -> None:
@@ -442,6 +452,10 @@ class _Lowering:
                 if self._name_selected(cursor.spelling):
                     self._add(namespace, self._lower_variable(cursor))
             elif kind == CursorKind.FUNCTION_TEMPLATE:
+                if cursor.semantic_parent.kind in _RECORDS:
+                    # The out-of-class definition of a member template: the
+                    # class has declared it already.
+                    return
                 if self._name_selected(cursor.spelling):
                     self._add(
                         namespace, self._lower_function_template(cursor)
@@ -481,6 +495,7 @@ class _Lowering:
             if name and self._name_selected(name) and name not in self.declared:
                 self._check_type_name(name)
                 self.declared.add(name)
+                self.mapper.members.setdefault(name, set())
                 self._add(
                     namespace,
                     ir.Class(
@@ -510,10 +525,11 @@ class _Lowering:
             cursor, "get_num_template_arguments", lambda: -1)() >= 0
         if (
             is_specialization or usr in self._forwards or usr in self._records
-            or not self._name_selected(name) or is_reserved(name)
+            or not self._name_selected(name) or is_reserved_type(name)
         ):
             return
         self.declared.add(name)
+        self.mapper.members.setdefault(name, set())
         self._forwards[usr] = ir.Forward(name=name)
         self._add(namespace, self._forwards[usr])
 
@@ -533,7 +549,7 @@ class _Lowering:
         """
         usr = cursor.get_usr()
         definition = cursor.get_definition()
-        if usr in self._hoisted or is_reserved(cursor.spelling):
+        if usr in self._hoisted or is_reserved_type(cursor.spelling):
             return
         if definition is None or not self._in_main_file(definition):
             if cursor.spelling not in self.declared:
@@ -562,7 +578,17 @@ class _Lowering:
     # ------------------------------------------------------------- lowering
     def _lower_class(self, cursor, template: bool) -> ir.Class:
         cls = ir.Class(name=cursor.spelling)
-        self.declared.add(cursor.spelling)
+        if self._class_path:
+            # A nested class: C++ finds its bare name inside the outer one
+            # only.
+            self.mapper.scopes[-1].add(cursor.spelling)
+        else:
+            self.declared.add(cursor.spelling)
+        self._class_path.append(cursor.spelling)
+        path = ".".join(self._class_path)
+        members = self.mapper.members[path] = set()
+        typedefs = self._typedef_names[path] = set()
+        inherited: Set[str] = set()
 
         children = list(cursor.get_children())
 
@@ -581,6 +607,7 @@ class _Lowering:
         # emitter's declare-before-use emission order).
         scope: Set[str] = set()
         self.mapper.push_scope(scope)
+        self.mapper.aliases.append({})
         self._template_depth += template
         try:
             # ---- template parameters and bases
@@ -600,7 +627,8 @@ class _Lowering:
                     # VectorD[ScalarT, dimension_t]); defaulted parameters
                     # must carry `=*` (the one legitimate use of that
                     # marker) or use sites passing fewer arguments fail.
-                    param = child.spelling
+                    param = (child.spelling
+                             or f"Unnamed{len(cls.template_params)}")
                     scope.add(param)
                     if any(t.spelling == "=" for t in child.get_tokens()):
                         param += "=*"
@@ -616,10 +644,18 @@ class _Lowering:
                         try:
                             cls.bases.append(self._type(child.type))
                             self._promote_base(child.type)
+                            inherited |= self._typedef_names.get(
+                                cls.bases[-1].split("[")[0], set())
                         except UnsupportedTypeError as err:
                             self.module.warnings.append(
                                 f"{cursor.spelling}: dropped base class: {err}"
                             )
+
+            defined_here = {
+                child.get_usr() for child in children
+                if child.kind in _RECORDS and child.is_definition()
+            }
+            forwards: Dict[str, ir.Forward] = {}
 
             # ---- pass 1: nested types (enums, classes, unions)
             for child in children:
@@ -643,17 +679,38 @@ class _Lowering:
                         cls.enums.append(enum)
                         if enum.name:
                             scope.add(enum.name)
+                            members.add(enum.name)
                     elif kind == CursorKind.UNION_DECL and child.is_definition():
                         if child.is_anonymous():
                             continue  # handled with fields (flattening)
                         nested = self._lower_union(child, register=False)
                         cls.nested_classes.append(nested)
                         scope.add(nested.name)
+                        members.add(nested.name)
                     elif kind in (CursorKind.CLASS_DECL, CursorKind.STRUCT_DECL):
-                        if child.is_definition() and not child.is_anonymous():
-                            nested = self._lower_class(child, template=False)
+                        usr = child.get_usr()
+                        if (not child.is_definition()
+                                and usr in defined_here - set(forwards)
+                                and child.spelling not in scope
+                                and not is_reserved_type(child.spelling)):
+                            # Lets the siblings before the definition name it.
+                            forwards[usr] = ir.Forward(name=child.spelling)
+                            cls.nested_classes.append(forwards[usr])
+                            scope.add(child.spelling)
+                            members.add(child.spelling)
+                        elif child.is_definition() and not child.is_anonymous():
+                            try:
+                                nested = self._lower_class(
+                                    child, template=False)
+                            except _SkipEntity:
+                                scope.discard(child.spelling)
+                                raise
                             cls.nested_classes.append(nested)
-                            scope.add(nested.name)
+                            members.add(nested.name)
+                            if usr in forwards:
+                                forwards[usr].definition = nested
+                    elif kind == CursorKind.CLASS_TEMPLATE:
+                        raise _SkipEntity("nested class template")
                 except (UnsupportedTypeError, _SkipEntity) as err:
                     reason = getattr(err, "reason", None) or str(err)
                     self.module.warnings.append(
@@ -668,7 +725,7 @@ class _Lowering:
                     try:
                         self._check_type_name(child.spelling)
                         try:
-                            underlying = self._type(
+                            underlying = self._type_or_function(
                                 child.underlying_typedef_type
                             )
                             td = ir.MemberTypedef(
@@ -684,8 +741,26 @@ class _Lowering:
                             td = ir.MemberTypedef(
                                 name=child.spelling, underlying="", raw=fp
                             )
+                        if child.spelling in inherited:
+                            # Cython rejects a typedef that hides one of a
+                            # base class (PCL's Ptr).  Methods that use it
+                            # get the type itself.
+                            if td.raw:
+                                raise _SkipEntity(
+                                    "a base class has a typedef of this name")
+                            self.mapper.aliases[-1][child.spelling] = (
+                                td.underlying)
+                            self.module.warnings.append(
+                                f"{cursor.spelling}.{child.spelling}: skipped "
+                                "(a base class has a typedef of this name, "
+                                "which the pxd name refers to); its uses "
+                                f"are written out as {td.underlying}"
+                            )
+                            continue
                         cls.typedefs.append(td)
                         scope.add(child.spelling)
+                        members.add(child.spelling)
+                        typedefs.add(child.spelling)
                     except (UnsupportedTypeError, _SkipEntity) as err:
                         self.module.warnings.append(
                             f"{cursor.spelling}.{child.spelling}: "
@@ -747,7 +822,11 @@ class _Lowering:
                     )
         finally:
             self._template_depth -= template
+            self._class_path.pop()
+            self.mapper.aliases.pop()
             self.mapper.pop_scope()
+        typedefs |= inherited
+        members |= inherited
 
         has_members = bool(
             cls.methods or cls.constructors or cls.bases or cls.template_params
@@ -772,7 +851,7 @@ class _Lowering:
         """Skip a type whose name is reserved.  An alias would have to be
         applied to every use of the type as well, for a name no library
         that is used from Python is likely to pick."""
-        if is_reserved(name):
+        if is_reserved_type(name):
             raise _SkipEntity(
                 f"type name {name!r} is reserved in Cython"
             )
@@ -782,6 +861,15 @@ class _Lowering:
         return ir.Variable(
             type=self._type(vtype), name=cursor.spelling, array_dims=dims
         )
+
+    def _type_or_function(self, t) -> str:
+        """The type a typedef names.  A function type (``typedef void
+        cb(int);``) raises: it needs a declarator around the name."""
+        if (t.get_canonical().kind in (TypeKind.FUNCTIONPROTO,
+                                       TypeKind.FUNCTIONNOPROTO)
+                and "(" in t.spelling):
+            raise UnsupportedTypeError(f"function type {t.spelling!r}")
+        return self._type(t)
 
     @staticmethod
     def _array_dims(vtype):
@@ -927,7 +1015,14 @@ class _Lowering:
             return None
         return ir.Constructor(params=self._lower_params(cursor))
 
+    @staticmethod
+    def _check_operator(name: str) -> None:
+        if (re.match(r"operator\W", name)
+                and name not in _SUPPORTED_OPERATORS):
+            raise _SkipEntity(f"operator {name!r} not declarable in Cython")
+
     def _lower_function(self, cursor) -> ir.Function:
+        self._check_operator(cursor.spelling)
         return ir.Function(
             name=cursor.spelling,
             return_type=self._type(cursor.result_type),
@@ -951,7 +1046,7 @@ class _Lowering:
                         f"variadic function template {cursor.spelling!r} "
                         "(parameter packs not declarable in Cython)"
                     )
-                param = child.spelling
+                param = child.spelling or f"Unnamed{len(tparams)}"
                 scope.add(param)
                 if any(t.spelling == "=" for t in child.get_tokens()):
                     param += "=*"
@@ -965,6 +1060,7 @@ class _Lowering:
 
     def _lower_function_template(self, cursor) -> ir.Function:
         """Free function templates: ``T clamp[T](T v, T lo, T hi)``."""
+        self._check_operator(cursor.spelling)
         tparams, scope = self._function_template_params(cursor)
         self.mapper.push_scope(scope)
         try:
@@ -987,7 +1083,8 @@ class _Lowering:
                 f"operator template {name!r} (not declarable in Cython)"
             )
         parent = cursor.semantic_parent
-        if parent is not None and name == parent.spelling:
+        # libclang spells it `Wrap<T>` when the class is a template itself.
+        if parent is not None and name.split("<")[0] == parent.spelling:
             # A constructor template is also a FUNCTION_TEMPLATE cursor;
             # `Wrap[U](const U&)` is a cython syntax error (compiler-verified),
             # and lowering it as a method emitted a nonexistent
@@ -1074,10 +1171,8 @@ class _Lowering:
                     array_dims=dims,
                 )
             )
-        if cursor.type.kind in (
-            TypeKind.FUNCTIONPROTO,
-            TypeKind.FUNCTIONNOPROTO,
-        ) and cursor.type.is_function_variadic():
+        if (cursor.type.kind == TypeKind.FUNCTIONPROTO
+                and cursor.type.is_function_variadic()):
             # C varargs: Cython supports a trailing `...`.
             params.append(ir.Param(type="..."))
         return params
@@ -1152,7 +1247,7 @@ class _Lowering:
             return ir.Typedef(name=name, underlying="", raw=raw)
 
         try:
-            underlying = self._type(ut)
+            underlying = self._type_or_function(ut)
         except UnsupportedTypeError:
             fp = self._function_pointer_decl(ut, name, source_cursor=cursor)
             if fp is None:
