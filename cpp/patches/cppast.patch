@@ -1,0 +1,135 @@
+diff --git a/src/libclang/cxtokenizer.cpp b/src/libclang/cxtokenizer.cpp
+index 4e68af3..b908038 100644
+--- a/src/libclang/cxtokenizer.cpp
++++ b/src/libclang/cxtokenizer.cpp
+@@ -138,6 +138,12 @@ CXSourceLocation get_prev_location(const CXTranslationUnit& tu, const CXFile& fi
+             return clang_getNullLocation();
+ 
+         simple_tokenizer tokenizer(tu, clang_getRange(loc_before, loc));
++        if (tokenizer.size() == 0u)
++        {
++            // nothing there, e.g. before the first token of the file
++            ++inc;
++            continue;
++        }
+ 
+         auto token_location = clang_getTokenLocation(tu, tokenizer[0]);
+         if (clang_equalLocations(loc_before, token_location))
+@@ -218,6 +224,20 @@ bool consume_if_token_before_is(const CXTranslationUnit& tu, const CXFile& file,
+         return false;
+ }
+ 
++// moves loc to the next semicolon; a file that ends without one is an error, not an endless search
++CXSourceLocation find_semicolon(const CXTranslationUnit& tu, const CXFile& file,
++                                CXSourceLocation loc, const CXCursor& cur)
++{
++    while (!token_at_is(tu, file, loc, ";"))
++    {
++        auto next = get_next_location(tu, file, loc, 1);
++        DEBUG_ASSERT(clang_Location_isFromMainFile(next) && !clang_equalLocations(next, loc),
++                     detail::parse_error_handler{}, cur, "unable to find end of declaration");
++        loc = next;
++    }
++    return loc;
++}
++
+ struct Extent
+ {
+     CXSourceRange first_part;
+@@ -282,8 +302,7 @@ Extent get_extent(const CXTranslationUnit& tu, const CXFile& file, const CXCurso
+         if (clang_CXXMethod_isDefaulted(cur) || !clang_isCursorDefinition(cur))
+         {
+             // defaulted or declaration: extend until semicolon
+-            while (!token_at_is(tu, file, end, ";"))
+-                end = get_next_location(tu, file, end, 1);
++            end = find_semicolon(tu, file, end, cur);
+         }
+         else
+         {
+@@ -306,8 +325,7 @@ Extent get_extent(const CXTranslationUnit& tu, const CXFile& file, const CXCurso
+     else if (cursor_is_var(kind) || cursor_is_var(clang_getTemplateCursorKind(cur)))
+     {
+         // need to extend until the semicolon
+-        while (!token_at_is(tu, file, end, ";"))
+-            end = get_next_location(tu, file, end, 1);
++        end = find_semicolon(tu, file, end, cur);
+ 
+         if (has_inline_type_definition(cur))
+         {
+@@ -371,8 +389,7 @@ Extent get_extent(const CXTranslationUnit& tu, const CXFile& file, const CXCurso
+     }
+     else if (kind == CXCursor_EnumDecl && !token_at_is(tu, file, end, ";"))
+     {
+-        while (!token_at_is(tu, file, end, ";"))
+-            end = get_next_location(tu, file, end, 1);
++        end = find_semicolon(tu, file, end, cur);
+     }
+     else if (kind == CXCursor_EnumConstantDecl && !token_at_is(tu, file, end, ","))
+     {
+diff --git a/src/libclang/enum_parser.cpp b/src/libclang/enum_parser.cpp
+index 7d9b91b..8902a69 100644
+--- a/src/libclang/enum_parser.cpp
++++ b/src/libclang/enum_parser.cpp
+@@ -59,6 +59,10 @@ cpp_enum::builder make_enum_builder(const detail::parse_context& context, const
+     auto scoped     = detail::skip_if(stream, "class") || detail::skip_if(stream, "struct");
+     auto attributes = detail::parse_attributes(stream);
+ 
++    // `typedef enum { A } name;`: libclang 18 calls the enum by the typedef's name
++    if (!stream.done() && (stream.peek() == "{" || stream.peek() == ":"))
++        is_anonymous = true;
++
+     std::string scope;
+     if (!is_anonymous)
+     {
+diff --git a/src/libclang/friend_parser.cpp b/src/libclang/friend_parser.cpp
+index 5053c2a..313e304 100644
+--- a/src/libclang/friend_parser.cpp
++++ b/src/libclang/friend_parser.cpp
+@@ -37,15 +37,18 @@ std::unique_ptr<cpp_entity> detail::parse_cpp_friend(const detail::parse_context
+                 type = cpp_template_parameter_type::build(
+                     cpp_template_type_parameter_ref(detail::get_entity_id(referenced),
+                                                     detail::get_cursor_name(child).c_str()));
+-            else if (!namespace_str.empty())
++            else if (!namespace_str.empty()
++                     || !clang_Location_isFromMainFile(clang_getCursorLocation(referenced)))
+             {
+                 // parse as user defined type
+                 // we can't use the other branch here,
+-                // as then the class name would be wrong
++                // as then the class name would be wrong,
++                // or the class is declared in another file, which can't be parsed
+                 auto name = detail::get_cursor_name(referenced);
+                 type      = cpp_user_defined_type::build(
+                     cpp_type_ref(detail::get_entity_id(referenced),
+-                                      namespace_str + "::" + name.c_str()));
++                                 (namespace_str.empty() ? "" : namespace_str + "::")
++                                     + name.c_str()));
+             }
+             else
+             {
+@@ -53,7 +56,8 @@ std::unique_ptr<cpp_entity> detail::parse_cpp_friend(const detail::parse_context
+                 // we actually need a class decl cursor, so parse the referenced one
+                 // this might be a definition, so give friend information to the parser
+                 entity  = parse_entity(context, nullptr, referenced, cur);
+-                comment = type_safe::copy(entity->comment()).value_or("");
++                if (entity)
++                    comment = type_safe::copy(entity->comment()).value_or("");
+             }
+         }
+         else if (kind == CXCursor_NamespaceRef)
+diff --git a/src/libclang/parse_functions.cpp b/src/libclang/parse_functions.cpp
+index b6ed3ea..1f1c7e6 100644
+--- a/src/libclang/parse_functions.cpp
++++ b/src/libclang/parse_functions.cpp
+@@ -118,6 +118,11 @@ try
+                                               detail::get_cursor_kind_spelling(cur).c_str(), "'"));
+     }
+ 
++    // a file included inside 'extern "C" {', a namespace or a class: visit_tu() has only filtered the
++    // top level, and the tokenizer can only read the main file
++    if (!clang_Location_isFromMainFile(clang_getCursorLocation(cur)))
++        return nullptr;
++
+     auto kind = clang_getCursorKind(cur);
+     switch (int(kind))
+     {

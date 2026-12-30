@@ -17,6 +17,10 @@ set(CPPAST_GIT_REPOSITORY "https://github.com/foonathan/cppast.git"
     CACHE STRING "cppast repository used when CPPAST_DIR does not exist")
 set(CPPAST_GIT_TAG "main"
     CACHE STRING "cppast git branch/tag/sha used when fetching")
+# Fixes cppast itself needs, as a patch because upstream is what gets cloned:
+# a crash and three endless loops on real headers (FEASIBILITY.md #76).
+set(CPPAST_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/patches/cppast.patch")
+set(CPPAST_APPLY_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/apply_patch.cmake")
 set(CPPAST_FETCH_AVAILABLE FALSE)
 if(NOT EXISTS "${CPPAST_DIR}/CMakeLists.txt")
   include(FetchContent)
@@ -25,8 +29,13 @@ if(NOT EXISTS "${CPPAST_DIR}/CMakeLists.txt")
   FetchContent_Declare(cppast_src
       GIT_REPOSITORY "${CPPAST_GIT_REPOSITORY}"
       GIT_TAG "${CPPAST_GIT_TAG}"
-      GIT_SHALLOW TRUE)
+      GIT_SHALLOW TRUE
+      PATCH_COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=<SOURCE_DIR>"
+                    "-DPATCH=${CPPAST_PATCH}" -P "${CPPAST_APPLY_PATCH}")
   set(CPPAST_FETCH_AVAILABLE TRUE)
+else()
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CPPAST_DIR}"
+                          "-DPATCH=${CPPAST_PATCH}" -P "${CPPAST_APPLY_PATCH}")
 endif()
 
 # --- point cppast at the right libclang ---------------------------------------

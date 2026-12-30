@@ -5,3 +5,5 @@ include *.cpp *.hpp *.h
 recursive-include compat *.h *.hpp
 recursive-include generator *.h
 recursive-include doxy_parser CMakeLists.txt *.h *.cpp
+include patches/*.patch
+include cmake/*.cmake

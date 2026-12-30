@@ -802,8 +802,9 @@ below: cross-header names (1b) and member function templates (1c).
     behind `enum`, logs "unexpected tokens in enum name" and drops it --
     coverage.h's `Level` had been missing all along. And since typedef
     names were handed to unnamed blocks in order, the next `enum { K };`
-    was called `Name`. → the enumerators are read from the header, and a
-    name goes only to the block directly before its typedef.
+    was called `Name`. → a name goes only to the block directly before its
+    typedef. The enumerators were read from the header's text here until
+    cppast itself was fixed (#76).
 
 69. ~~A forward declaration hid the definition~~: `class B;` became an
     empty `cdef cppclass B:`, and to everything declared before the real
@@ -842,6 +843,54 @@ below: cross-header names (1b) and member function templates (1c).
     `real_world.h` gates #70-#74. Not fixable here: cppast fails to parse
     `const DepthMap &DepthMap() const;` (a method named like the type it
     returns) and drops it, with an error on stderr.
+
+75. ~~One type from another header made the whole pxd unusable~~: cython
+    rejects a file for a single unknown name, and most real headers have
+    one. → a last pass, `skipUndeclaredTypes`, looks every type name up in
+    what the pxd declares, its scopes and base classes, and the cimports.
+    What it cannot find becomes `# skipped: ... (uses X, which this pxd
+    does not declare)`, and so does what uses a skipped typedef. Names of
+    Cython's own modules (`vector`, `string`, `FILE`, `time_t`...) are
+    cimported where they are used, whichever header the file includes.
+76. ~~cppast crashed on some headers and never returned on others~~, all
+    in cppast itself. It followed an `#include` inside `extern "C" {` or a
+    namespace into the other file, which its tokenizer cannot read
+    (string.h, lz4, zstd); `friend class X;` with X declared in another
+    header is the same; the search for a declaration's `;` ran on for ever
+    at the end of the file (pcl/geometry/boost.h). And it dropped every
+    `typedef enum { ... } Name;` with libclang 18; #68 read those from the
+    header's text, which fails where the enumerators come from a macro
+    (brotli, hwloc.h). → `patches/cppast.patch`, applied once by CMake to
+    the checkout in `CPPAST_DIR` or the one FetchContent makes. A patch
+    that no longer fits is a warning, not an error.
+77. ~~Nearly every PCL header failed in the preprocessor~~: cppast runs
+    clang with `-CC`, which keeps the comments of macro bodies, and Boost's
+    `#include BOOST_PP_STRINGIZE(...)` then names a file `x.hpp /**/`. →
+    comments in macros are always removed; the flag for it is accepted and
+    changes nothing. `--std` also takes `c++17` and `c++20`.
+78. ~~Names ending in `const` were cut in two~~: `bool is_const()` became
+    `bool is_ const()`. → a glued `<type>const` is split only when the
+    header has no such name.
+79. Smaller ones from the same sweep: `const` moved in front of `extern` or
+    `ctypedef`; `volatile` is dropped, as in Python; `const char* = nullptr`
+    kept its default; a file-level `static` function got `@staticmethod`;
+    the fields of `typedef struct {...} *P;` landed in the namespace; types
+    nested in a union; `Handler[float, 2]`; a base class nested in another
+    (`Writer.Factory`); `class exception : public std::exception` as its own
+    base, which crashes cython.
+
+    `undeclared_types.h` gates #75-#79 for both backends
+    (`tests/test_undeclared_types.py`).
+
+    The sweep: 407 headers from /usr/include, 160 of them PCL 1.14's, each
+    generated and compiled with cython. Before: 83 pass, 25 crashed, 9 never
+    returned. Now 387 pass; the 19 that do not generate fail in the Python
+    tool too (Qt headers that are not installed, for one), and `z3_api.h`
+    is no valid C++. Declaring less is the other way to pass, so the names
+    were compared with the Python tool's: about a tenth is skipped here
+    that Python declares, nearly all because the type is a typedef of a
+    number in another header (`uLong`, `XnStatus`), where Python writes the
+    number type. `--typemap "uLong=unsigned long"` does the same here.
 
 
 ### Compilation-database mode (real PCL, verified on Linux)
