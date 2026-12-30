@@ -886,6 +886,8 @@ class _Lowering:
     def _lower_union(self, cursor, register: bool = True) -> ir.Class:
         """Lower a NAMED union to a fields-only ``cdef union`` declaration."""
         union = ir.Class(name=cursor.spelling, is_union=True)
+        # Its nested types are not emitted, so `Outer.Cache` names nothing.
+        self.mapper.members[".".join([*self._class_path, cursor.spelling])] = set()
         if register:
             self.declared.add(cursor.spelling)
             self._register_record(cursor, union)

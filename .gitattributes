@@ -1,0 +1,2 @@
+# Applied by `git apply`, which a CRLF checkout (Windows) would break.
+cpp/patches/*.patch text eol=lf

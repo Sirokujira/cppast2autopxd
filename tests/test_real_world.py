@@ -46,14 +46,18 @@ if sys.platform != "win32":
     WRAPPER += "    return read_some(NULL, 0)\n"
 
 
+def _tool():
+    tool = IN_REPO_TOOL if os.access(IN_REPO_TOOL, os.X_OK) else find_cppast_tool()
+    if tool is None:
+        pytest.skip("cppast_autopxd binary not built/installed")
+    return tool
+
+
 def _generate(backend):
     header = os.path.join(INPUT, "real_world.h")
     if backend == "libclang":
         return generate_pxd(header)
-    tool = IN_REPO_TOOL if os.access(IN_REPO_TOOL, os.X_OK) else find_cppast_tool()
-    if tool is None:
-        pytest.skip("cppast_autopxd binary not built/installed")
-    return generate_pxd_cppast(header, tool=tool)
+    return generate_pxd_cppast(header, tool=_tool())
 
 
 def _cythonize(tmp_path, pyx):
