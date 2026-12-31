@@ -80,6 +80,9 @@ pyx_scaffold.py (IR -> starting-point .pyx; never overwrites, always
   means. Unknown tails still raise.
 - `Outer::X` resolves only to an X that the pxd declares in `Outer`
   (`TypeMapper.members`): not to a private, skipped or later one.
+- Inside a class template libclang evaluates no enumerator and answers 0
+  for each: a lone literal is read off the tokens, anything else gets no
+  value (Cython then uses the C++ name).
 - The parser retries with the canonical spelling before giving up
   (`uindex_t` -> `unsigned int`).
 - `--namespace` is an EXACT match (`pcl` does not cover `pcl::io`), and a

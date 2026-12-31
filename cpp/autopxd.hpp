@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <set>
@@ -3862,6 +3863,33 @@ private:
         }
     }
 
+    // myReplace for a qualifier (`n::`, `::n::`, `Outer::`), which has to be a
+    // whole name: the `n::` of `In::Q` is not the namespace n (#84). Nor is
+    // the one in `other::n::X`, which is another namespace's.
+    void replaceQualifier(std::string& str, const std::string& qualifier,
+                          const std::string& newStr)
+    {
+        const bool global = qualifier.compare(0, 2, "::") == 0;
+        for(size_t pos = 0; (pos = str.find(qualifier, pos)) != std::string::npos;)
+        {
+            const char before = pos > 0 ? str[pos-1] : ' ';
+            const bool inName = isNameChar(before) && !(global && afterKeyword(str, pos));
+            const bool nested = !global && newStr.empty() && before == ':';
+            if(inName || nested || (global && before == '>')) { ++pos; continue; }
+            str.replace(pos, qualifier.size(), newStr);
+            pos += newStr.size();
+        }
+    }
+
+    // `const::n::X`: the token stream drops the blank before a global `::`.
+    static bool afterKeyword(const std::string& s, size_t end)
+    {
+        size_t b = end; while(b > 0 && isNameChar(s[b-1])) --b;
+        const std::string word = s.substr(b, end - b);
+        return word == "const" || word == "typename" || word == "struct" ||
+               word == "class" || word == "enum" || word == "union";
+    }
+
     // The per-token emitters glue keywords/punctuation together without regard
     // for spacing, producing artefacts like `voidconst*` or `area()const`.
     // normalizeDeclSpacing applies a few conservative, idempotent fixes so the
@@ -4204,8 +4232,8 @@ private:
                 // PCL spells self-references with a global qualifier
                 // (`shared_ptr< ::pcl::PCLPointField>`); try the `::`-prefixed
                 // form FIRST or plain removal would strand a dangling `::`.
-                myReplace(s, "::" + p, "");
-                myReplace(s, p, "");
+                replaceQualifier(s, "::" + p, "");
+                replaceQualifier(s, p, "");
             }
         }
         // Convert a class scope to Cython's dot spelling (`PCLHeader::Ptr` ->
@@ -4218,7 +4246,7 @@ private:
         // context tracking is needed.
         for(const auto& c : currentClassNames)
         {
-            myReplace(s, c + "::", c + ".");
+            replaceQualifier(s, c + "::", c + ".");
         }
         return s;
     }
@@ -5496,6 +5524,7 @@ private:
             std::string enumValueName = "";
             std::string enumValue = "";
             std::string enumValueSign = "";
+            bool isExpression = false;
             enumValueDef += indentSpace;
 
             // lineGeneratorStack Iterator
@@ -5517,43 +5546,45 @@ private:
                     // reference tokens, which is why only some members broke.
                     if(enumValueName.empty())
                         enumValueName = sa->GetString();
+                    else
+                        isExpression = true;
                     continue;
                 }
 
-                // 負値は `=` の後に `-` が独立した punctuation として現れる。
-                // 符号を取り込んで値の前置にする。
+                // Only a lone integer literal, signed or parenthesized, is a
+                // value this can print. `1 << 3` used to come out as 3,
+                // `6 - 1` as -1 and `~0` as 0; an enumerator without a value
+                // is right, the C++ compiler knows it.
                 PunctuationGenerator *sp = dynamic_cast<PunctuationGenerator*>(*itr);
                 if(sp != nullptr)
                 {
-                    std::string punct = sp->GetString();
-                    if(punct == "-" || punct == "+")
-                    {
+                    const std::string punct = sp->GetString();
+                    if((punct == "-" || punct == "+") && enumValue.empty() && enumValueSign.empty())
                         enumValueSign = punct;
-                    }
+                    else if(punct != "=" && punct != "(" && punct != ")" && punct != ",")
+                        isExpression = true;
                     continue;
                 }
 
                 IntliteralGenerator *sb = dynamic_cast<IntliteralGenerator*>(*itr);
                 if(sb != nullptr)
                 {
-                    // libclang は時折末尾に余分な1文字を付けることがある。数値
-                    // 以外の末尾文字のみを取り除く。
-                    std::string tmpValue = sb->GetString();
-                    while(!tmpValue.empty())
-                    {
-                        char back = tmpValue.back();
-                        if(std::isdigit((unsigned char)back))
-                            break;
-                        // 16進等を考慮し x/X/a-f/A-F も許容
-                        if(std::isxdigit((unsigned char)back) || back == 'x' || back == 'X')
-                            break;
-                        tmpValue.pop_back();
-                    }
-
-                    enumValue = enumValueSign + tmpValue;
+                    if(!enumValue.empty()) isExpression = true;
+                    enumValue = sb->GetString();
+                    // C++14 digit separators and integer suffixes are not Cython.
+                    enumValue.erase(std::remove(enumValue.begin(), enumValue.end(), '\''), enumValue.end());
+                    while(!enumValue.empty() && std::strchr("uUlLzZ", enumValue.back()))
+                        enumValue.pop_back();
                     continue;
                 }
+
+                if(dynamic_cast<CommentGenerator*>(*itr) == nullptr)
+                    isExpression = true;
             }
+            if(isExpression)
+                enumValue.clear();
+            else if(!enumValue.empty() && enumValueSign == "-")
+                enumValue = enumValueSign + enumValue;
 
             if(isEnumClassInFlag)
             {

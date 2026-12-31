@@ -295,6 +295,21 @@ def parse_header(path: str, options: ParseOptions, mapper: TypeMapper) -> ir.Mod
 _INT_LITERAL_RE = re.compile(r"(0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)[uUlL]*$")
 
 
+def _simple_int(tokens: List[str]) -> Optional[str]:
+    """The integer literal *tokens* spell -- one sign, one level of
+    parentheses allowed -- or None for any other expression."""
+    if len(tokens) >= 3 and tokens[0] == "(" and tokens[-1] == ")":
+        tokens = tokens[1:-1]
+    sign = ""
+    if tokens and tokens[0] in ("-", "+"):
+        sign = tokens[0].strip("+")
+        tokens = tokens[1:]
+    if len(tokens) != 1:
+        return None
+    m = _INT_LITERAL_RE.match(tokens[0].replace("'", ""))
+    return sign + m.group(1) if m else None
+
+
 _UNDEF_RE = re.compile(r"^[ \t]*#[ \t]*undef[ \t]+(\w+)", re.MULTILINE)
 _STILL_DEFINED = "CPPAST2AUTOPXD_DEFINED_"
 
@@ -318,18 +333,8 @@ def _collect_macro_constants(
         tokens = [t.spelling for t in cursor.get_tokens()]
         if len(tokens) < 2 or tokens[0] != cursor.spelling:
             continue
-        body = tokens[1:]
-        # strip one level of parentheses: #define X (42)
-        if len(body) >= 3 and body[0] == "(" and body[-1] == ")":
-            body = body[1:-1]
-        sign = ""
-        if body and body[0] in ("-", "+"):
-            sign = body[0] if body[0] == "-" else ""
-            body = body[1:]
-        if len(body) != 1:
-            continue
-        m = _INT_LITERAL_RE.match(body[0])
-        if not m:
+        value = _simple_int(tokens[1:])
+        if value is None:
             continue
         name = cursor.spelling
         items.pop(name, None)  # redefined: the last one counts
@@ -338,7 +343,7 @@ def _collect_macro_constants(
             if warning not in module.warnings:
                 module.warnings.append(warning)
             continue
-        items[name] = ir.EnumItem(name=name, value=sign + m.group(1))
+        items[name] = ir.EnumItem(name=name, value=value)
     if items:
         block = ir.NamespaceBlock(namespace="")
         block.entities.append(ir.Enum(name="", items=list(items.values())))
@@ -1254,10 +1259,19 @@ class _Lowering:
                         "(reserved in Cython, and it cannot be renamed here)"
                     )
                     continue
-                enum.items.append(
-                    ir.EnumItem(
-                        name=child.spelling, value=str(child.enum_value)
+                if self._template_depth:
+                    # libclang evaluates nothing inside a template: it
+                    # answers 0 for every enumerator.  Keep a literal and
+                    # leave the rest to the C++ compiler.
+                    tokens = [t.spelling for t in child.get_tokens()]
+                    value = (
+                        _simple_int(tokens[2:])
+                        if tokens[1:2] == ["="] else None
                     )
+                else:
+                    value = str(child.enum_value)
+                enum.items.append(
+                    ir.EnumItem(name=child.spelling, value=value)
                 )
         return enum
 
