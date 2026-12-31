@@ -528,6 +528,36 @@ else
   printf 'NG    %-24s generation failed\n' "$name"; status=1
 fi
 
+# ---- qualifiers are whole names (#84): `n::` came off `In::Q` as well,
+# leaving `IQ`, and `other::n::Y` became `otherY`
+name="qualifier_boundaries"
+QB="$OUT/qualifier_boundaries"; mkdir -p "$QB"
+if "$TOOL" --output_dir "$QB" --xml_dir "" --std "$STD" \
+      "$ROOT/tests/input_options/qualifier_boundaries.h" >"$QB/gen.log" 2>&1; then
+  qb="$QB/qualifier_boundaries.pxd"
+  bad=""
+  grep -q '# skipped' "$qb" && bad="$bad [skipped]"
+  for want in 'In.Q q' 'In.T t' 'Outer.Bin.Q q' 'Outer.Bin bin' 'In.T make() nogil' \
+              'In.Q kind(const In.T& t, const X& x) nogil' \
+              'X own(const In.T\* t) nogil' 'In.T own_nested() nogil' 'Y foreign() nogil'; do
+    grep -q "^ *$want\$" "$qb" || bad="$bad [$want]"
+  done
+  if [[ -n "$bad" ]]; then
+    printf 'NG    %-24s missing:%s\n' "$name" "$bad"; status=1
+  elif [[ -n "$CYTHON" && "$CYTHON" != "skip" && -x "$CYTHON" ]]; then
+    printf '# distutils: language = c++\nfrom qualifier_boundaries cimport In, Outer, X, make, kind, own\ndef f():\n    cdef In.T t = make()\n    cdef X x = own(&t)\n    cdef Outer[int] o\n    return <int>kind(t, x) + <int>o.bin.q\n' > "$QB/use_qualifiers.pyx"
+    if ( cd "$QB" && "$CYTHON" --cplus qualifier_boundaries.pxd && "$CYTHON" --cplus use_qualifiers.pyx ) >"$QB/cython.log" 2>&1; then
+      printf 'OK    %-24s namespaces removed as whole names  [cython OK]\n' "$name"
+    else
+      printf 'NG    %-24s [cython FAIL -> %s]\n' "$name" "$QB"; status=1
+    fi
+  else
+    printf 'OK    %-24s namespaces removed as whole names  [cython skipped]\n' "$name"
+  fi
+else
+  printf 'NG    %-24s generation failed\n' "$name"; status=1
+fi
+
 # --- real-PCL sweep (auto-skips without a PCL install; gates with one) -----
 # -f, not -x: the script is invoked through `bash`, so a checkout that drops
 # the exec bit (Windows, zip export, core.fileMode=false) must not silently

@@ -3863,6 +3863,33 @@ private:
         }
     }
 
+    // myReplace for a qualifier (`n::`, `::n::`, `Outer::`), which has to be a
+    // whole name: the `n::` of `In::Q` is not the namespace n (#84). Nor is
+    // the one in `other::n::X`, which is another namespace's.
+    void replaceQualifier(std::string& str, const std::string& qualifier,
+                          const std::string& newStr)
+    {
+        const bool global = qualifier.compare(0, 2, "::") == 0;
+        for(size_t pos = 0; (pos = str.find(qualifier, pos)) != std::string::npos;)
+        {
+            const char before = pos > 0 ? str[pos-1] : ' ';
+            const bool inName = isNameChar(before) && !(global && afterKeyword(str, pos));
+            const bool nested = !global && newStr.empty() && before == ':';
+            if(inName || nested || (global && before == '>')) { ++pos; continue; }
+            str.replace(pos, qualifier.size(), newStr);
+            pos += newStr.size();
+        }
+    }
+
+    // `const::n::X`: the token stream drops the blank before a global `::`.
+    static bool afterKeyword(const std::string& s, size_t end)
+    {
+        size_t b = end; while(b > 0 && isNameChar(s[b-1])) --b;
+        const std::string word = s.substr(b, end - b);
+        return word == "const" || word == "typename" || word == "struct" ||
+               word == "class" || word == "enum" || word == "union";
+    }
+
     // The per-token emitters glue keywords/punctuation together without regard
     // for spacing, producing artefacts like `voidconst*` or `area()const`.
     // normalizeDeclSpacing applies a few conservative, idempotent fixes so the
@@ -4205,8 +4232,8 @@ private:
                 // PCL spells self-references with a global qualifier
                 // (`shared_ptr< ::pcl::PCLPointField>`); try the `::`-prefixed
                 // form FIRST or plain removal would strand a dangling `::`.
-                myReplace(s, "::" + p, "");
-                myReplace(s, p, "");
+                replaceQualifier(s, "::" + p, "");
+                replaceQualifier(s, p, "");
             }
         }
         // Convert a class scope to Cython's dot spelling (`PCLHeader::Ptr` ->
@@ -4219,7 +4246,7 @@ private:
         // context tracking is needed.
         for(const auto& c : currentClassNames)
         {
-            myReplace(s, c + "::", c + ".");
+            replaceQualifier(s, c + "::", c + ".");
         }
         return s;
     }

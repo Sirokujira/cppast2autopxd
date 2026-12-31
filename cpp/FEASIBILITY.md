@@ -943,6 +943,14 @@ below: cross-header names (1b) and member function templates (1c).
     now keeps the literals there too.
     `input_options/enum_values.h` gates it, in both.
 
+84. ~~A namespace was removed from the middle of other names~~: in a
+    namespace `n`, `In::Q` became `IQ` and `other::n::Y` became `otherY`,
+    so the declarations using them were skipped. → `replaceQualifier`
+    matches whole names only.
+    `input_options/qualifier_boundaries.h` gates it.
+    Left, in both implementations: `typename In::Q`, where In is a class
+    nested in the template at hand, is skipped with a warning.
+
 
 ### Compilation-database mode (real PCL, verified on Linux)
 
