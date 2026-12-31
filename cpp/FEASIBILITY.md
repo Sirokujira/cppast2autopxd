@@ -887,10 +887,24 @@ below: cross-header names (1b) and member function templates (1c).
     returned. Now 387 pass; the 19 that do not generate fail in the Python
     tool too (Qt headers that are not installed, for one), and `z3_api.h`
     is no valid C++. Declaring less is the other way to pass, so the names
-    were compared with the Python tool's: about a tenth is skipped here
-    that Python declares, nearly all because the type is a typedef of a
-    number in another header (`uLong`, `XnStatus`), where Python writes the
-    number type. `--typemap "uLong=unsigned long"` does the same here.
+    were compared with the Python tool's: about a tenth was skipped here
+    that Python declares, which #80 brought down to 86 names of 15,000.
+
+80. ~~A typedef from another header cost every declaration that used it~~:
+    `uLong crc32(uLong, ...)` was skipped (#75) because the pxd has no
+    uLong. → `foreign_types.hpp` parses the header once more with libclang,
+    only when such a name turns up, follows each reference the header makes
+    to a typedef, and `skipUndeclaredTypes` writes out what it stands for:
+    numbers, pointers, `std::` templates Cython has (with the cimport), and
+    classes of the header itself. `int64_t` and its like keep their name,
+    being `long` on one platform and `long long` on another. A name that
+    means two types in one header (`size_type` of two base classes) is
+    skipped, not guessed. Also: `typedef enum {...} X;` in a namespace lost
+    its name, `__restrict` is dropped as in Python, and `using Int =
+    Json::Int;` in a class vanished without a comment.
+    `foreign_types.h` gates it (`tests/test_foreign_types.py`, both
+    backends). Left out still: function-pointer typedefs of another header,
+    and typedefs of templates that are defined further down.
 
 
 ### Compilation-database mode (real PCL, verified on Linux)

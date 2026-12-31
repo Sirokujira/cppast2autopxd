@@ -32,6 +32,7 @@
 // #include "autopxd.h"
 // ロジック実装込のヘッダとして読み込む?
 #include "autopxd.hpp"
+#include "foreign_types.hpp"
 
 AutoPxd* autopxd;
 
@@ -546,6 +547,11 @@ main(int argc, char* argv[]) try {
                           extern_from, options.count("no_nogil") == 0,
                           options.count("except_plus") == 1, namespaces);
 
+    // Asked for only when the pxd would use a type it does not declare.
+    autopxd->foreignTypesSource = [&] {
+      return ForeignTypes::read(options["file"].as<std::string>(),
+                                cppast::detail::libclang_compile_config_access::flags(config));
+    };
     autopxd->autopxd_ast(*file);
 
     delete autopxd;

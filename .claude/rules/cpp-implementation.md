@@ -13,6 +13,8 @@ paths: "cpp/**"
   style; order matters (flatten before `pass` insertion, etc.).
 - `generator/` — token generator architecture consumed by `code_gen.hpp`.
 - `nodes.h` — PxdNode tree the visitor builds.
+- `foreign_types.hpp` — what the typedefs of included headers stand for,
+  asked from libclang directly because cppast does not look there (#80).
 - `patches/cppast.patch` — fixes to cppast itself, for a crash, a hang or
   an entity it drops (#76). `.deps/cppast` is gitignored, so a change made
   there is lost until it is in the patch: `git -C .deps/cppast diff >
@@ -20,7 +22,7 @@ paths: "cpp/**"
 
 ## The ledger
 
-- `FEASIBILITY.md` numbers every emission fix (#1..#79 so far). When you
+- `FEASIBILITY.md` numbers every emission fix (#1..#80 so far). When you
   fix or add a behavior, append a numbered entry with the before/after.
 
 ## Build & test
