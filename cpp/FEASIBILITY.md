@@ -919,9 +919,20 @@ below: cross-header names (1b) and member function templates (1c).
     Found by using every declaration of the sweep's pxds in generated code
     and compiling that with the real headers (15,000 declarations without
     templates). What g++ still rejects of the C++ tool's output (57)
-    is mostly headers that do not stand alone; the one wrong type left is
-    ogr_geometry.h's `ChildType`, which a derived class redefines and the
-    pxd resolves to the base's.
+    is mostly headers that do not stand alone; the wrong type among them is
+    #82.
+
+82. ~~`Derived::X`, where Derived redefines the base's typedef X, got the
+    base's type~~ (GDAL's `OGRCompoundCurve::ChildType`): the pxd can only
+    declare the base's X (#72), and only Derived's own members had theirs
+    written out. → so have classes derived from it and `Derived.X` /
+    `Derived[int].X` anywhere, with template arguments put in
+    (`Redefined`); what cannot be written, a function pointer, is skipped.
+    The Python implementation had it for `Derived::X` only, and dropped the
+    inner const of `const T *const *` everywhere.
+    `redefined_typedefs.h` gates it, compiled with the real header.
+    Left: a method that differs from the base's in its return type only is
+    "ambiguous" to cython at the call.
 
 
 ### Compilation-database mode (real PCL, verified on Linux)
