@@ -906,6 +906,21 @@ below: cross-header names (1b) and member function templates (1c).
     backends). Left out still: function-pointer typedefs of another header,
     and typedefs of templates that are defined further down.
 
+81. ~~`typedef struct {...} X;` could be declared but not used~~: `cdef
+    struct X:` makes Cython write `struct X` into the C++, and there is no
+    such struct; cython accepts it, the C++ compiler does not. Same for
+    enums and unions, and in the Python implementation too. → `ctypedef
+    struct X:`. libclang 18 reports such a struct under its typedef's name,
+    so cppast has to look at the tokens (`patches/cppast.patch`); the
+    Python side reads it off the USR. In a class nothing changes: Cython
+    writes a nested name without the keyword.
+    `typedef_named.h` gates it, compiled with the real header.
+
+    Found by using every declaration of the sweep's pxds in generated code
+    and compiling that with the real headers (15,000 declarations without
+    templates). No other wrong type turned up in the C++ tool's output;
+    what g++ still rejects is mostly headers that do not stand alone.
+
 
 ### Compilation-database mode (real PCL, verified on Linux)
 

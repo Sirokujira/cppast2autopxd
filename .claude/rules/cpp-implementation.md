@@ -22,7 +22,7 @@ paths: "cpp/**"
 
 ## The ledger
 
-- `FEASIBILITY.md` numbers every emission fix (#1..#80 so far). When you
+- `FEASIBILITY.md` numbers every emission fix (#1..#81 so far). When you
   fix or add a behavior, append a numbered entry with the before/after.
 
 ## Build & test
