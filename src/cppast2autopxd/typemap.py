@@ -173,6 +173,10 @@ class TypeMapper:
     # ("Outer.Inner"), so that ``Outer::X`` only resolves to an X that the
     # pxd declares.  A class not in here was cimported: nothing is known.
     members: Dict[str, Set[str]] = field(default_factory=dict)
+    # The class being declared, outermost first, and the template parameters
+    # of every class by dotted path.
+    class_path: List[str] = field(default_factory=list)
+    template_params: Dict[str, List[str]] = field(default_factory=dict)
     # Class-local names to write out: name -> Cython type.
     aliases: List[Dict[str, str]] = field(default_factory=list)
 
@@ -244,6 +248,8 @@ class TypeMapper:
     def _translate_base(self, base: str) -> str:
         if base in _BUILTINS:
             return base
+        if base.startswith("typename "):
+            return self._resolve_dependent(base[len("typename "):])
 
         name, args = _split_template(base)
 
@@ -343,6 +349,52 @@ class TypeMapper:
                 )
         rendered = ", ".join(self._translate(a) for a in kept)
         return f"[{rendered}]"
+
+    def _resolve_dependent(self, name: str) -> str:
+        """Resolve what follows ``typename``: ``In::Q``, ``Outer<T>::In`` or
+        ``Vec<T>::Item``.
+
+        Only what this pxd is seen to declare: a class nested in the one at
+        hand is written without its outer class, whose parameters are
+        Cython's as well, and a type member of another class template as
+        ``Vec[T].Item`` -- one level, Cython's grammar has no more.
+        """
+        unknown = UnsupportedTypeError(
+            f"'typename {name}' does not name a type this pxd declares"
+        )
+        parts = _split_scopes(name)
+        for cut in range(len(parts) - 1, 0, -1):
+            if "::".join(parts[:cut]) in self.local_namespaces:
+                parts = parts[cut:]
+                break
+        if len(parts) < 2:
+            raise unknown
+        head, args = _split_template(parts[0])
+        rest = parts[1:]
+        if any("<" in part for part in rest):
+            raise unknown
+        paths = [".".join(self.class_path[:n])
+                 for n in range(len(self.class_path), 0, -1)]
+        for depth, path in enumerate(paths):
+            if head == path.split(".")[-1] and args in (
+                    None, self.template_params.get(path)):
+                inner = rest                        # Outer<T>::In::Q
+            elif args is None and head in self.members.get(path, ()):
+                inner = [head, *rest]               # In::Q
+            else:
+                continue
+            # the bare name must not mean another type further in
+            if any(inner[0] in self.members.get(p, ()) for p in paths[:depth]):
+                raise unknown
+            for part in inner:
+                if part not in self.members.get(path, ()):
+                    raise unknown
+                path += f".{part}"
+            return ".".join(inner)
+        if (args and len(rest) == 1
+                and rest[0] in self.members.get(head, ())):
+            return head + self._render_args(args, keep=0) + "." + rest[0]
+        raise unknown
 
     def _resolve_plain(self, name: str) -> str:
         """Resolve a (possibly qualified) record/enum/typedef name.
@@ -470,6 +522,18 @@ def _split_top_level(s: str) -> List[str]:
     if current:
         parts.append("".join(current).strip())
     return parts
+
+
+def _split_scopes(s: str) -> List[str]:
+    """Split ``Outer<a::T>::In`` into [``Outer<a::T>``, ``In``]."""
+    parts, depth = [""], 0
+    for piece in re.split(r"(::|[<>])", s):
+        depth += (piece == "<") - (piece == ">")
+        if piece == "::" and depth == 0:
+            parts.append("")
+        else:
+            parts[-1] += piece
+    return [p for p in parts if p]
 
 
 def _split_template(s: str) -> Tuple[str, Optional[List[str]]]:

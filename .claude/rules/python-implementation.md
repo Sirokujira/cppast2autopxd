@@ -83,6 +83,10 @@ pyx_scaffold.py (IR -> starting-point .pyx; never overwrites, always
 - Inside a class template libclang evaluates no enumerator and answers 0
   for each: a lone literal is read off the tokens, anything else gets no
   value (Cython then uses the C++ name).
+- `typename X::Y` is written only where the pxd declares it
+  (`_resolve_dependent`): `In.Q` inside the class that holds In,
+  `Vec[T].Item` for another template. `Vec[T].In.Q` is a syntax error, and
+  through a typedef (`V.Item`) cython is content but the C++ is wrong.
 - The parser retries with the canonical spelling before giving up
   (`uindex_t` -> `unsigned int`).
 - `--namespace` is an EXACT match (`pcl` does not cover `pcl::io`), and a
