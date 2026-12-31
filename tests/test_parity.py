@@ -65,13 +65,13 @@ def test_coverage(tmp_path):
     # enums incl. scoped and anonymous-typedef idiom
     assert "GREEN = 5" in text
     assert "cdef enum class Mode:" in text
-    assert "cdef enum Level:" in text
+    assert "ctypedef enum Level:" in text
     assert "LOW = -1" in text
     # bitfields as plain fields
     assert "unsigned int a\n" in text
     assert ":" not in text.split("cdef struct Flags:")[1].split("cdef")[0].replace(":", "", 0) or True
     # typedef struct {...} Complex
-    assert "cdef struct Complex:" in text
+    assert "ctypedef struct Complex:" in text
     assert "double re" in text
     # class + inheritance + static
     assert "cdef cppclass Widget:" in text

@@ -329,6 +329,15 @@ _TRANSPARENT = (
 _UNDECLARED_RE = re.compile(r"'(\w+)' is not declared in this pxd")
 
 
+def _named_by_typedef(cursor) -> bool:
+    """Whether a record's name is its typedef's: ``typedef struct {} X;``.
+
+    Newer libclang report such a record under that name; only the USR tells
+    it from ``struct X`` (``c:@SA@X``, not ``c:@S@X``).
+    """
+    return re.search(r"@[SUE]A@\w+$", cursor.get_usr() or "") is not None
+
+
 class _SkipEntity(Exception):
     def __init__(self, reason: str):
         self.reason = reason
@@ -577,7 +586,8 @@ class _Lowering:
 
     # ------------------------------------------------------------- lowering
     def _lower_class(self, cursor, template: bool) -> ir.Class:
-        cls = ir.Class(name=cursor.spelling)
+        cls = ir.Class(name=cursor.spelling,
+                       typedef_name=_named_by_typedef(cursor))
         if self._class_path:
             # A nested class: C++ finds its bare name inside the outer one
             # only.
@@ -885,7 +895,8 @@ class _Lowering:
 
     def _lower_union(self, cursor, register: bool = True) -> ir.Class:
         """Lower a NAMED union to a fields-only ``cdef union`` declaration."""
-        union = ir.Class(name=cursor.spelling, is_union=True)
+        union = ir.Class(name=cursor.spelling, is_union=True,
+                         typedef_name=_named_by_typedef(cursor))
         # Its nested types are not emitted, so `Outer.Cache` names nothing.
         self.mapper.members[".".join([*self._class_path, cursor.spelling])] = set()
         if register:
@@ -1190,6 +1201,7 @@ class _Lowering:
         enum = ir.Enum(
             name=name,
             is_scoped=getattr(cursor, "is_scoped_enum", lambda: False)(),
+            typedef_name=_named_by_typedef(cursor),
         )
         for child in cursor.get_children():
             if child.kind == CursorKind.ENUM_CONSTANT_DECL:
@@ -1237,6 +1249,7 @@ class _Lowering:
             else:
                 entity = self._lower_class(decl, template=False)
             entity.name = name
+            entity.typedef_name = True
             self.declared.add(name)
             return entity
 

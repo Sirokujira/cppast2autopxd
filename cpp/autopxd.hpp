@@ -110,6 +110,7 @@ private:
     // substitution target like uint32_t picks up its own import. Both mirror
     // the Python implementation's extra_cimports / typemap.substitutions.
     std::vector<std::string> extraCimports;
+    std::set<std::string> typedefNamed;         // `typedef struct {...} X;` (#81)
     std::set<std::string> namesEndingInConst;   // see normalizeDeclSpacing
     std::vector<std::string> typemapSubstitutions;
 
@@ -664,7 +665,10 @@ public:
                     while(!t.empty() && (t.back() == ' ' || t.back() == ':')) t.pop_back();
                     if(q == p && (t == "cdef enum" || t == "cdef struct" || t == "cdef union" ||
                                   t == "enum" || t == "struct" || t == "union"))
+                    {
                         lines[j] = std::string(q, ' ') + t + " " + lines[i].substr(p + 1) + ":";
+                        if(t[0] == 'c') typedefNamed.insert(lines[i].substr(p + 1));
+                    }
                     break;
                 }
                 lines[i].clear();
@@ -3470,6 +3474,12 @@ private:
         {
             if(l.scope < 0 && l.t.rfind("cdef struct ", 0) == 0 && has(classes, l.declares))
                 l.raw.replace(l.ind + 5, 6, "cppclass");
+            // #81: there is no `struct X` in `typedef struct {...} X;`, and
+            // Cython writes just that into the C++ unless told otherwise.
+            if(l.scope < 0 && typedefNamed.count(l.declares))
+                for(const std::string k : {"cdef struct ", "cdef enum ", "cdef union "})
+                    if(l.raw.compare(l.ind, k.size(), k) == 0)
+                        l.raw.replace(l.ind, 4, "ctypedef");
             // A @staticmethod line belongs to the declaration below it.
             if(l.skipped && !out.empty() &&
                out.back() == std::string(l.ind, ' ') + "@staticmethod")
@@ -4538,13 +4548,8 @@ private:
                 // vec3 を定義済みなので、自己 typedef (右辺==別名) は再定義エラーに
                 // なる。出力しない。
                 std::string rhsForSelfCheck = !typeRhs.empty() ? typeRhs : typeVariantName;
-                {
-                    // In a namespace the right side is written `fl::tri_type`.
-                    std::string ns;
-                    for(const auto& n : currentNamespaceNames) ns += n + "::";
-                    if(classCtxStack.empty() && rhsForSelfCheck == ns + typeIdentifierName)
-                        rhsForSelfCheck = typeIdentifierName;
-                }
+                // In a namespace or class the right side is `fl::tri_type`.
+                if(rhsForSelfCheck == pathOf(e)) rhsForSelfCheck = typeIdentifierName;
                 if(typeAliasValue.empty() && typeAliasName.empty() &&
                    rhsForSelfCheck == typeIdentifierName && !typeIdentifierName.empty())
                 {

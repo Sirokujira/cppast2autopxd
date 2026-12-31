@@ -154,6 +154,8 @@ def _emit_class(
     # nested declarations (indent > 1) must omit it or Cython errors out.
     top = indent == 1
     cdef = "cdef " if top else ""
+    if top and cls.typedef_name and _record_keyword(cls) != "cppclass":
+        cdef = "ctypedef "
     pad = _INDENT * indent
     body_pad = _INDENT * (indent + 1)
     lines: List[str] = []
@@ -235,7 +237,7 @@ def _emit_enum(enum: ir.Enum, indent: int, scope: str) -> List[str]:
     body_pad = _INDENT * (indent + 1)
     kw = "enum class" if enum.is_scoped else "enum"
     if top:
-        kw = "cdef " + kw
+        kw = ("ctypedef " if enum.typedef_name else "cdef ") + kw
     name = f" {enum.name}" if enum.name else ""
     lines = [f"{pad}{kw}{name}:"]
     if not enum.items:
