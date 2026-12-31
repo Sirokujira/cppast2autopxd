@@ -93,6 +93,8 @@ class Enum:
     name: str
     items: List[EnumItem] = field(default_factory=list)
     is_scoped: bool = False
+    # Named by its typedef only, see Class.
+    typedef_name: bool = False
 
 
 @dataclass
@@ -137,6 +139,9 @@ class Class:
     is_pod_struct: bool = False
     # True for named unions: rendered as ``cdef union`` (fields only).
     is_union: bool = False
+    # `typedef struct {...} X;`: there is no `struct X`, and Cython writes
+    # just that into the C++ unless the pxd says `ctypedef struct X:`.
+    typedef_name: bool = False
     typedefs: List[MemberTypedef] = field(default_factory=list)
     enums: List["Enum"] = field(default_factory=list)
     fields: List[Field] = field(default_factory=list)

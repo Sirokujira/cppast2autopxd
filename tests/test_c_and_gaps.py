@@ -83,8 +83,8 @@ def test_plain_c_header(tmp_path):
     assert "TWICE" not in text
 
     # typedef struct/enum idioms named after the typedef
-    assert "cdef struct point2d:" in text
-    assert "cdef enum run_mode:" in text
+    assert "ctypedef struct point2d:" in text
+    assert "ctypedef enum run_mode:" in text
     assert "MODE_ON = 7" in text
     assert "ctypedef unsigned int item_id" in text
 

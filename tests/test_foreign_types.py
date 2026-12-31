@@ -54,7 +54,7 @@ def test_wrapper_cythonizes(tmp_path, text):
     r"ctypedef void ?\(\*progress_t\)\(void\*.*, unsigned long.*\)",
     r"int plain_value\(Plain\* plain\)", r"ctypedef short count_t",
     r"(short|count_t) count_rows\(\)", r"ctypedef int Index", r"int rows\(\)",
-    r"cdef enum mode_type:\n +MODE_OFF", r"mode_type mode\(\)",
+    r"ctypedef enum mode_type:\n +MODE_OFF", r"mode_type mode\(\)",
 ])
 def test_written_out(text, line):
     assert re.search(line, _declared(text)), text

@@ -1,3 +1,19 @@
+diff --git a/src/libclang/class_parser.cpp b/src/libclang/class_parser.cpp
+index 887d062..8e8e5f9 100644
+--- a/src/libclang/class_parser.cpp
++++ b/src/libclang/class_parser.cpp
+@@ -58,8 +58,10 @@ cpp_class::builder make_class_builder(const detail::parse_context& context, cons
+     auto name       = detail::get_cursor_name(cur);
+     // libclang 16+ synthesizes a spelling like "(unnamed struct at ...)" for
+     // anonymous tags; expose them with an empty name as old libclang did.
++    // `typedef struct { ... } name;`: libclang 18 calls the struct by the typedef's name
++    auto        is_unnamed = !stream.done() && stream.peek() == "{";
+     const char* name_str
+-        = (clang_Cursor_isAnonymous(cur) != 0u) ? "" : name.c_str();
++        = (clang_Cursor_isAnonymous(cur) != 0u || is_unnamed) ? "" : name.c_str();
+ 
+     auto result = cpp_class::builder(name_str, kind);
+     result.get().add_attribute(attributes);
 diff --git a/src/libclang/cxtokenizer.cpp b/src/libclang/cxtokenizer.cpp
 index 4e68af3..b908038 100644
 --- a/src/libclang/cxtokenizer.cpp

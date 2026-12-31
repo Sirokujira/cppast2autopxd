@@ -210,7 +210,7 @@ def f():
 
 def test_modern_class_syntax(tmp_path, backend):
     text = _generate(backend, "modern_syntax")
-    assert "cdef enum Level:" in text and text.count("cdef enum:") == 2
+    assert "ctypedef enum Level:" in text and text.count("cdef enum:") == 2
     for gone in ("hidden", "secret", "noexcept", "volatile", "mutable",
                  "final", "specialized"):
         assert not [line for line in text.splitlines()

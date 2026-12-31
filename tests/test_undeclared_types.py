@@ -68,7 +68,7 @@ def test_not_declared(text, name):
     r"void print\(FILE\*\)|void print_? \"(shop::)?print\"\(FILE\*\)",
     r"bool is_const\(\)", r"int bool_const\(const char\* name\)", r"int x_const",
     r"ctypedef int read_handler_t\(void\*", r"read_handler_t\* handler",
-    r"cdef enum code_t:\n +CODE_ONE.*\n +CODE_TWO", r"code_t last_code\(\)",
+    r"ctypedef enum code_t:\n +CODE_ONE.*\n +CODE_TWO", r"code_t last_code\(\)",
     r"T first\(T fallback\)", r"int raw",
     r"cdef cppclass FileFactory\(Writer\.Factory\):",
 ])
