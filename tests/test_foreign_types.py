@@ -47,7 +47,7 @@ def test_wrapper_cythonizes(tmp_path, text):
     r"unsigned long checksum\(unsigned long start, const unsigned char\* data, "
     r"unsigned long size\)",
     r"void copy\(void\* to, const char\* from_?.*, void\* third, void\*\* slots\)",
-    r"bool is_open\((int64_t|long) offset\)",
+    r"bool is_open\((int64_t|long|long long) offset\)",
     r"vector\[int\] find\(const vector\[int\]& from_?.*, int first\)",
     r"int own_value\(Own\* own\)", r"int depth\(void\* where\)",
     r"unsigned char\* next", r"unsigned char window\[16\]", r"unsigned long total",
