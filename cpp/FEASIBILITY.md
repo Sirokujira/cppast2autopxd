@@ -918,8 +918,10 @@ below: cross-header names (1b) and member function templates (1c).
 
     Found by using every declaration of the sweep's pxds in generated code
     and compiling that with the real headers (15,000 declarations without
-    templates). No other wrong type turned up in the C++ tool's output;
-    what g++ still rejects is mostly headers that do not stand alone.
+    templates). What g++ still rejects of the C++ tool's output (57)
+    is mostly headers that do not stand alone; the one wrong type left is
+    ogr_geometry.h's `ChildType`, which a derived class redefines and the
+    pxd resolves to the base's.
 
 
 ### Compilation-database mode (real PCL, verified on Linux)
