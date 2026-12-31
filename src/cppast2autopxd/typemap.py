@@ -419,7 +419,12 @@ _POINTER_QUALIFIER_RE = re.compile(
 
 
 def _split_declarators(s: str) -> Tuple[str, str]:
-    """Split ``std::vector<int> *&`` into (``std::vector<int>``, ``*&``)."""
+    """Split ``std::vector<int> *&`` into (``std::vector<int>``, ``*&``).
+
+    A const pointer stays const where something points or refers to it
+    (``const char *const *`` -> ``* const*``); the outermost const says
+    nothing to a caller, and Cython takes it in no other place.
+    """
     suffix = ""
     s = s.strip()
     while True:
@@ -431,8 +436,8 @@ def _split_declarators(s: str) -> Tuple[str, str]:
             suffix = "&" + suffix
             s = stripped[:-1]
         elif _POINTER_QUALIFIER_RE.search(stripped):
-            # `int *const` -> the pointer itself is const; Cython cannot say
-            # that, drop the qualifier. `*__restrict` likewise.
+            if suffix and stripped.endswith("const"):
+                suffix = " const" + suffix
             s = _POINTER_QUALIFIER_RE.sub("*", stripped)
         else:
             break

@@ -375,6 +375,9 @@ class _Lowering:
         self._class_path: List[str] = []
         # Typedefs a class declares or inherits, by dotted path.
         self._typedef_names: Dict[str, Set[str]] = {}
+        # Those of them that mean another type than the pxd's name does,
+        # because a derived class redefined them (see `inherited`).
+        self._redefined: Dict[str, Set[str]] = {}
 
     # ------------------------------------------------------------ traversal
     def collect_header_types(self, cursor) -> None:
@@ -599,6 +602,7 @@ class _Lowering:
         members = self.mapper.members[path] = set()
         typedefs = self._typedef_names[path] = set()
         inherited: Set[str] = set()
+        redefined = self._redefined[path] = set()
 
         children = list(cursor.get_children())
 
@@ -654,8 +658,9 @@ class _Lowering:
                         try:
                             cls.bases.append(self._type(child.type))
                             self._promote_base(child.type)
-                            inherited |= self._typedef_names.get(
-                                cls.bases[-1].split("[")[0], set())
+                            base = cls.bases[-1].split("[")[0]
+                            inherited |= self._typedef_names.get(base, set())
+                            redefined |= self._redefined.get(base, set())
                         except UnsupportedTypeError as err:
                             self.module.warnings.append(
                                 f"{cursor.spelling}: dropped base class: {err}"
@@ -752,6 +757,7 @@ class _Lowering:
                                 name=child.spelling, underlying="", raw=fp
                             )
                         if child.spelling in inherited:
+                            redefined.add(child.spelling)
                             # Cython rejects a typedef that hides one of a
                             # base class (PCL's Ptr).  Methods that use it
                             # get the type itself.
@@ -836,7 +842,10 @@ class _Lowering:
             self.mapper.aliases.pop()
             self.mapper.pop_scope()
         typedefs |= inherited
+        # `Derived::X` from outside: not resolvable by name once redefined,
+        # so that `_type` falls back to what it really is.
         members |= inherited
+        members -= redefined
 
         has_members = bool(
             cls.methods or cls.constructors or cls.bases or cls.template_params

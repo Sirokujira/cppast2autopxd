@@ -2734,6 +2734,73 @@ private:
     //     enumerator inside a template cannot be renamed, and are skipped.
     // #64 Public bases go into the class header, and a base that is a `cdef
     //     struct` becomes a cppclass: cython crashes on a struct base.
+    // #82 What a class's redefined typedefs mean to others: its derived
+    // classes and `Class::X` anywhere. The pxd's X is the base class's.
+    struct Redefined
+    {
+        std::vector<std::string> params;             // of a class template
+        std::vector<std::string> members;            // its own type names
+        std::map<std::string, std::string> types;    // "" cannot be written
+    };
+
+    static std::string replaceWords(const std::string& s,
+                                    const std::map<std::string, std::string>& to)
+    {
+        std::string res;
+        for(size_t i = 0; i < s.size();)
+        {
+            if(!isNameChar(s[i])) { res += s[i++]; continue; }
+            size_t e = i; while(e < s.size() && isNameChar(s[e])) ++e;
+            const std::string word = s.substr(i, e - i);
+            auto it = to.find(word);
+            res += it == to.end() || (i > 0 && s[i-1] == '.') ? word : it->second;
+            i = e;
+        }
+        return res;
+    }
+
+    // `T, U` of `[T, U]...`; `end` is set behind the bracket.
+    static std::vector<std::string> bracketList(const std::string& s, size_t open_, size_t& end)
+    {
+        std::vector<std::string> res;
+        end = open_;
+        if(open_ >= s.size() || s[open_] != '[') return res;
+        int depth = 0;
+        std::string cur;
+        for(size_t i = open_; i < s.size(); ++i)
+        {
+            const char c = s[i];
+            if((c == '[' || c == '(') && depth++ == 0) continue;
+            if((c == ']' || c == ')') && --depth == 0) { end = i + 1; break; }
+            if(c == ',' && depth == 1) { res.push_back(cur); cur.clear(); continue; }
+            if(c != ' ' || !cur.empty()) cur += c;
+        }
+        res.push_back(cur);
+        return res;
+    }
+
+    // The type `name` of class `r` written out for `cls` with `args`; "" if
+    // it cannot be. Inside a derived class nested names need no qualifier.
+    static std::string redefinedType(const Redefined& r, const std::string& name,
+                                     const std::string& cls,
+                                     const std::vector<std::string>& args, bool derived)
+    {
+        std::map<std::string, std::string> to;
+        if(!derived)
+            for(const auto& m : r.members) to[m] = cls + "." + m;
+        for(size_t i = 0; i < r.params.size(); ++i)
+            to[r.params[i]] = i < args.size() ? args[i] : "";
+        const std::string& type = r.types.at(name);
+        for(size_t i = args.size(); i < r.params.size(); ++i)
+            if(usesWord(type, r.params[i])) return "";
+        return replaceWords(type, to);
+    }
+
+    static bool usesWord(const std::string& s, const std::string& word)
+    {
+        return replaceWords(s, {{word, ""}}) != s;
+    }
+
     void declareReservedNamesAndBases(std::string& text, std::vector<std::string> known)
     {
         std::vector<std::string> lines;
@@ -2754,6 +2821,7 @@ private:
             std::map<std::string, std::string> writtenOut; // see #72
         };
         std::map<std::string, std::vector<std::string>> typedefsOf;   // by class
+        std::map<std::string, Redefined> redefinedIn;                 // by class
         std::vector<Scope> scopes;
         std::string ns;
         std::vector<std::string> out;
@@ -2871,6 +2939,18 @@ private:
                         list += (list.empty() ? "" : ", ") + base;
                         while(aliasOf.count(head)) head = aliasOf[head];
                         for(const auto& td : typedefsOf[head]) sc.inherited.push_back(td);
+                        if(redefinedIn.count(head))
+                        {
+                            const Redefined& r = redefinedIn[head];
+                            size_t end;
+                            const auto args = bracketList(base, n, end);
+                            for(const auto& ty : r.types)
+                            {
+                                const std::string w = redefinedType(r, ty.first, base, args, true);
+                                if(w.empty()) sc.hidden.push_back(ty.first);
+                                else sc.writtenOut[ty.first] = w;
+                            }
+                        }
                         auto hdr = headerOf.find(head);
                         if(hdr != headerOf.end())
                         {
@@ -2894,6 +2974,17 @@ private:
                     known.push_back(sc.name);
                     headerOf[sc.name] = out.size();
                     typedefsOf[sc.name] = sc.inherited;
+                    Redefined r;
+                    size_t end;
+                    for(std::string param : bracketList(h, e, end))
+                        r.params.push_back(param.substr(0, param.find_first_of("= ")));
+                    for(const auto& w : sc.writtenOut) r.types[w.first] = w.second;
+                    for(const auto& x : sc.hidden)
+                        if(std::find(sc.inherited.begin(), sc.inherited.end(), x)
+                           != sc.inherited.end())
+                            r.types[x] = "";
+                    if(!scopes.empty()) redefinedIn[scopes.back().name].members.push_back(sc.name);
+                    redefinedIn[sc.name] = r;
                 }
                 out.push_back(line);
                 scopes.push_back(sc);
@@ -2954,6 +3045,28 @@ private:
                             t.replace(at, len, w.second);
                             rewritten = true;
                         }
+                }
+                // `Derived.X` / `Derived[int].X` of another class (#82)
+                for(size_t i = 0; i < t.size() && hit.empty();)
+                {
+                    if(!isNameChar(t[i]) || (i > 0 && t[i-1] == '.')) { ++i; continue; }
+                    size_t e = i; while(e < t.size() && isNameChar(t[e])) ++e;
+                    const size_t from = i;
+                    const auto found = redefinedIn.find(t.substr(i, e - i));
+                    i = e;
+                    if(found == redefinedIn.end() || found->second.types.empty()) continue;
+                    size_t dot;
+                    const auto args = bracketList(t, e, dot);
+                    if(dot >= t.size() || t[dot] != '.') continue;
+                    size_t end = dot + 1; while(end < t.size() && isNameChar(t[end])) ++end;
+                    const std::string name = t.substr(dot + 1, end - dot - 1);
+                    if(!found->second.types.count(name)) continue;
+                    const std::string w = redefinedType(found->second, name,
+                                                        t.substr(from, dot - from), args, false);
+                    if(w.empty()) { hit = t.substr(from, end - from); break; }
+                    t.replace(from, end - from, w);
+                    i = from + w.size();
+                    rewritten = true;
                 }
                 if(!hit.empty())
                 {
@@ -3017,18 +3130,26 @@ private:
                     if(std::find(sc.inherited.begin(), sc.inherited.end(), name)
                        != sc.inherited.end())
                     {
-                        skip(t, "a base class has a typedef of this name; "
-                                "its uses are written out");
-                        if(open_ == std::string::npos && e == t.size())
+                        const bool simple = open_ == std::string::npos && e == t.size();
+                        skip(t, std::string("a base class has a typedef of this name; its "
+                                "uses are ") + (simple ? "written out" : "skipped"));
+                        if(simple)
                         {
                             std::string type = t.substr(9, b - 9);
                             while(!type.empty() && type.back() == ' ') type.pop_back();
                             sc.writtenOut[name] = type;
+                            redefinedIn[sc.name].types[name] = type;
                         }
-                        else sc.hidden.push_back(name);
+                        else
+                        {
+                            sc.writtenOut.erase(name);
+                            sc.hidden.push_back(name);
+                            redefinedIn[sc.name].types[name] = "";
+                        }
                         continue;
                     }
                     typedefsOf[sc.name].push_back(name);
+                    redefinedIn[sc.name].members.push_back(name);
                 }
                 known.push_back(name);
                 size_t f = 9; while(f < t.size() && isNameChar(t[f])) ++f;
