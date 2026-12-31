@@ -227,3 +227,24 @@ def test_enum_values_emitted():
     )
     assert "GREEN = 5" in result.text
     assert "RED = 0" in result.text
+
+
+def test_enumerator_values_inside_a_template(tmp_path):
+    """libclang answers 0 for every enumerator of a class template."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    header = os.path.join(
+        here, "..", "cpp", "tests", "input_options", "enum_values.h")
+    text = generate_pxd(header, extern_from="enum_values.h").text
+    lines = [line.strip() for line in text.splitlines()]
+    for line in ("SHIFT = 8", "MINUS = 5", "INVERTED = -1", "PARENS = 7",
+                 "SEPARATED = 1000", "LETTER = 99", "SIZE = 4",
+                 "NEGATED = -8",
+                 "HARRIS = 1", "NOBLE", "SHIFTED", "BELOW = -3", "FROM",
+                 "PARAM", "BYTES", "A = 5", "B"):
+        assert line in lines, line
+    ok, err = _cython_ok(tmp_path, "enum_values", text, (
+        "from enum_values cimport Detector\n"
+        "def f():\n"
+        "    cdef Detector[int, int] d\n"
+        "    return <int>d.method\n"))
+    assert ok, err

@@ -934,6 +934,15 @@ below: cross-header names (1b) and member function templates (1c).
     Left: a method that differs from the base's in its return type only is
     "ambiguous" to cython at the call.
 
+83. ~~Enumerators got wrong values~~: the last literal of an expression was
+    printed as its value (`1 << 3` as 3, `6 - 1` as -1, `~0` as 0), and
+    `1'000` was a syntax error. → only a lone literal, signed or
+    parenthesized, is printed; without a value Cython uses the C++ name,
+    which is always right. The Python implementation printed 0 for every
+    enumerator of a class template, where libclang evaluates nothing; it
+    now keeps the literals there too.
+    `input_options/enum_values.h` gates it, in both.
+
 
 ### Compilation-database mode (real PCL, verified on Linux)
 

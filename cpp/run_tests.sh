@@ -500,6 +500,34 @@ else
   printf 'NG    %-24s tests/input_options/nested_types.h missing\n' "nested_types"; status=1
 fi
 
+# ---- enumerator values (#83): a lone literal is printed, an expression is
+# left out -- `1 << 3` came out as 3, `6 - 1` as -1
+name="enum_values"
+EV="$OUT/enum_values"; mkdir -p "$EV"
+if "$TOOL" --output_dir "$EV" --xml_dir "" --std "$STD" \
+      "$ROOT/tests/input_options/enum_values.h" >"$EV/gen.log" 2>&1; then
+  ev="$EV/enum_values.pxd"
+  bad=""
+  for want in 'SHIFT' 'MINUS' 'INVERTED' 'PARENS = 7' 'HEX = 0x1F' 'SUFFIX = 5' \
+              'NEGATIVE = -2' 'SEPARATED = 1000' 'LETTER' 'SIZE' 'NEGATED' 'LAST = 3' \
+              'HARRIS = 1' 'NOBLE' 'SHIFTED' 'BELOW = -3' 'FROM' 'PARAM' 'BYTES' 'A = 5' 'B'; do
+    grep -q "^ *$want\$" "$ev" || bad="$bad [$want]"
+  done
+  if [[ -n "$bad" ]]; then
+    printf 'NG    %-24s missing:%s\n' "$name" "$bad"; status=1
+  elif [[ -n "$CYTHON" && "$CYTHON" != "skip" && -x "$CYTHON" ]]; then
+    if ( cd "$EV" && "$CYTHON" --cplus enum_values.pxd ) >"$EV/cython.log" 2>&1; then
+      printf 'OK    %-24s literals kept, expressions left out  [cython OK]\n' "$name"
+    else
+      printf 'NG    %-24s [cython FAIL -> %s]\n' "$name" "$EV"; status=1
+    fi
+  else
+    printf 'OK    %-24s literals kept, expressions left out  [cython skipped]\n' "$name"
+  fi
+else
+  printf 'NG    %-24s generation failed\n' "$name"; status=1
+fi
+
 # --- real-PCL sweep (auto-skips without a PCL install; gates with one) -----
 # -f, not -x: the script is invoked through `bash`, so a checkout that drops
 # the exec bit (Windows, zip export, core.fileMode=false) must not silently
