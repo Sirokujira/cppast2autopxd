@@ -85,7 +85,8 @@ _STD_SIMPLE: Dict[str, Tuple[str, Optional[str]]] = {
     "std::ptrdiff_t": ("ptrdiff_t", None),
     "ptrdiff_t": ("ptrdiff_t", None),
     "bool": ("bool", "from libcpp cimport bool"),
-    "_Bool": ("bint", None),
+    # Not bint: that is an int, and `bint*` would write four bytes into one.
+    "_Bool": ("bool", "from libcpp cimport bool"),
     "wchar_t": ("wchar_t", "from libc.stddef cimport wchar_t"),
     "std::string_view": (
         "string_view",

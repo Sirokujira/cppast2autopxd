@@ -68,7 +68,7 @@ class ParseOptions:
     include_dirs: List[str] = dc_field(default_factory=list)
     defines: List[str] = dc_field(default_factory=list)
     std: str = "c++14"
-    # "c++" or "c" (plain C headers: no namespaces, bint for _Bool, ...).
+    # "c++" or "c" (plain C headers: no namespaces, stdbool.h's bool, ...).
     language: str = "c++"
     # Export simple object-like integer macro constants as an anonymous enum.
     macros: bool = True
@@ -218,6 +218,9 @@ def parse_header(path: str, options: ParseOptions, mapper: TypeMapper) -> ir.Mod
     _configure_libclang()
     index = cindex.Index.create()
     args = ["-x", options.language, f"-std={std}"]
+    # clang knows wcschr & co. as builtins and reports `int *` for their
+    # `wchar_t *`.
+    args.append("-fno-builtin")
     args += list(_platform_args())
     args += list(_builtin_include_args())
     args += [f"-I{d}" for d in options.include_dirs]
@@ -225,14 +228,23 @@ def parse_header(path: str, options: ParseOptions, mapper: TypeMapper) -> ir.Mod
     args += options.extra_args
 
     parse_flags = cindex.TranslationUnit.PARSE_SKIP_FUNCTION_BODIES
+    wrapper = f'#include "{main_abs}"\n'
+    undefined: Set[str] = set()
     if options.macros:
+        # libclang has no cursor for #undef, and the header's text does not
+        # tell whether one is in an active #if: let clang answer.
+        with open(main_abs, encoding="utf-8", errors="replace") as f:
+            undefined = set(_UNDEF_RE.findall(f.read()))
+        for name in sorted(undefined):
+            wrapper += (f"#ifdef {name}\n#define {_STILL_DEFINED}{name}\n"
+                        "#endif\n")
         parse_flags |= cindex.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD
 
     try:
         tu = index.parse(
             _WRAPPER_NAME,
             args=args,
-            unsaved_files=[(_WRAPPER_NAME, f'#include "{main_abs}"\n')],
+            unsaved_files=[(_WRAPPER_NAME, wrapper)],
             options=parse_flags,
         )
     except cindex.TranslationUnitLoadError as err:
@@ -258,7 +270,12 @@ def parse_header(path: str, options: ParseOptions, mapper: TypeMapper) -> ir.Mod
     lowering.collect_header_types(tu.cursor)
     lowering.visit_children(tu.cursor, namespace="")
     if options.macros:
-        _collect_macro_constants(tu, module, main_abs)
+        undefined -= {
+            c.spelling[len(_STILL_DEFINED):] for c in tu.cursor.get_children()
+            if c.kind == CursorKind.MACRO_DEFINITION
+            and c.spelling.startswith(_STILL_DEFINED)
+        }
+        _collect_macro_constants(tu, module, main_abs, undefined)
     # A --namespace that selects nothing used to yield an empty pxd with
     # exit 0.  "Matched" means a block with declarations came out for it,
     # not that the namespace exists: one holding only a using-directive or
@@ -278,14 +295,20 @@ def parse_header(path: str, options: ParseOptions, mapper: TypeMapper) -> ir.Mod
 _INT_LITERAL_RE = re.compile(r"(0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)[uUlL]*$")
 
 
-def _collect_macro_constants(tu, module: ir.Module, main_file: str) -> None:
+_UNDEF_RE = re.compile(r"^[ \t]*#[ \t]*undef[ \t]+(\w+)", re.MULTILINE)
+_STILL_DEFINED = "CPPAST2AUTOPXD_DEFINED_"
+
+
+def _collect_macro_constants(
+    tu, module: ir.Module, main_file: str, undefined: Set[str]
+) -> None:
     """Export ``#define NAME <int>`` macros as an anonymous enum block.
 
     Only simple object-like macros whose replacement is a (possibly signed
     or parenthesized) integer literal qualify — the reliable subset that an
     anonymous ``cdef enum:`` can carry.
     """
-    items: List[ir.EnumItem] = []
+    items: Dict[str, ir.EnumItem] = {}
     for cursor in tu.cursor.get_children():
         if cursor.kind != CursorKind.MACRO_DEFINITION:
             continue
@@ -308,10 +331,17 @@ def _collect_macro_constants(tu, module: ir.Module, main_file: str) -> None:
         m = _INT_LITERAL_RE.match(body[0])
         if not m:
             continue
-        items.append(ir.EnumItem(name=cursor.spelling, value=sign + m.group(1)))
+        name = cursor.spelling
+        items.pop(name, None)  # redefined: the last one counts
+        if name in undefined:
+            warning = f"{name}: skipped (macro undefined again)"
+            if warning not in module.warnings:
+                module.warnings.append(warning)
+            continue
+        items[name] = ir.EnumItem(name=name, value=sign + m.group(1))
     if items:
         block = ir.NamespaceBlock(namespace="")
-        block.entities.append(ir.Enum(name="", items=items))
+        block.entities.append(ir.Enum(name="", items=list(items.values())))
         module.blocks.append(block)
 
 

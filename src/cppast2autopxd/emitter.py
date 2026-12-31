@@ -51,6 +51,10 @@ def emit_module(
     if all_cimports:
         out.extend(all_cimports)
         out.append("")
+    if not options.cplus and "from libcpp cimport bool" in all_cimports:
+        # Cython writes `bool` into the C, where it is a macro (a header that
+        # says _Bool need not include it).
+        out.extend(['cdef extern from "<stdbool.h>":', "    pass", ""])
 
     unused = _unused_forwards(module, options)
     for block in module.blocks:
