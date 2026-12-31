@@ -407,7 +407,7 @@ class _Lowering:
         # Class templates being lowered, outermost first.
         self._template_depth = 0
         # Names of the classes being lowered, outermost first.
-        self._class_path: List[str] = []
+        self._class_path: List[str] = mapper.class_path
         # Typedefs a class declares or inherits, by dotted path.
         self._typedef_names: Dict[str, Set[str]] = {}
         # Those of them that mean another type than the pxd's name does,
@@ -635,6 +635,7 @@ class _Lowering:
         self._class_path.append(cursor.spelling)
         path = ".".join(self._class_path)
         members = self.mapper.members[path] = set()
+        template_params = self.mapper.template_params[path] = []
         typedefs = self._typedef_names[path] = set()
         inherited: Set[str] = set()
         redefined = self._redefined[path] = set()
@@ -679,6 +680,7 @@ class _Lowering:
                     param = (child.spelling
                              or f"Unnamed{len(cls.template_params)}")
                     scope.add(param)
+                    template_params.append(param)
                     if any(t.spelling == "=" for t in child.get_tokens()):
                         param += "=*"
                     cls.template_params.append(param)

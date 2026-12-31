@@ -1226,6 +1226,7 @@ public:
         // an unknown tail is left alone for the skip pass below to comment
         // out with a reason, never silently mangled.
         {
+            rest = resolveTypename(rest);
             const std::vector<std::string>& knownNames = importedNames;
             std::vector<std::string> lines;
             {
@@ -2698,6 +2699,145 @@ private:
                 bases.push_back(cppast::to_string(b.type()));
         if(bases.empty()) return;
         classBases[pathOf(e)] = bases;
+    }
+
+    // #85 `typename In::Q`, `typename Outer<T>::In::Q`, `typename Vec<T>::Item`.
+    // Only what this pxd is seen to declare: a class nested in the one at hand
+    // is written without its outer class, whose parameters are Cython's as
+    // well, and a type member of another class template as `Vec[T].Item` --
+    // one level, Cython's grammar has no more. The rest is left for the skip
+    // pass.
+    static std::string resolveTypename(const std::string& text)
+    {
+        struct Scope { std::string path, name, params; size_t ind; };
+        std::vector<std::string> lines;
+        {
+            std::istringstream iss(text);
+            for(std::string line; std::getline(iss, line);) lines.push_back(line);
+        }
+        std::map<std::string, std::set<std::string>> members;   // path -> its types
+        // The scopes line i is in; fills the tables on the first pass.
+        auto walk = [&](auto&& use) {
+            std::vector<Scope> open;
+            for(size_t i = 0; i < lines.size(); ++i)
+            {
+                const std::string& l = lines[i];
+                const size_t ind = l.find_first_not_of(' ');
+                if(ind == std::string::npos || l[ind] == '#') continue;
+                while(!open.empty() && open.back().ind >= ind) open.pop_back();
+                use(i, open);
+                size_t b = ind;
+                if(l.compare(b, 5, "cdef ") == 0) b += 5;
+                const bool alias = l.compare(b, 9, "ctypedef ") == 0;
+                bool isClass = false, isType = false;
+                if(!alias)
+                    for(const std::string kw : {"cppclass ", "struct ", "union ",
+                                                "enum class ", "enum "})
+                        if(l.compare(b, kw.size(), kw) == 0)
+                        {
+                            b += kw.size();
+                            isType = true;
+                            isClass = kw[0] != 'e';
+                            break;
+                        }
+                if(alias && l.back() != ':' && l.find('(') == std::string::npos)
+                {
+                    size_t e = l.size(); b = e;          // binds its last word
+                    while(b > 0 && isNameChar(l[b-1])) --b;
+                    isType = e > b;
+                }
+                if(!isType) continue;
+                size_t e = b; while(e < l.size() && isNameChar(l[e])) ++e;
+                const std::string name = l.substr(b, e - b);
+                if(name.empty()) continue;
+                const std::string outer = open.empty() ? "" : open.back().path;
+                members[outer].insert(name);
+                if(!isClass || l.back() != ':') continue;
+                std::string params;
+                if(e < l.size() && l[e] == '[')
+                    for(char c : l.substr(e + 1, l.find(']', e) - e - 1))
+                        if(c != ' ' && c != '=' && c != '*') params += c;
+                const std::string path = outer.empty() ? name : outer + "." + name;
+                members[path];
+                open.push_back({path, name, params, ind});
+            }
+        };
+        walk([](size_t, const std::vector<Scope>&) {});
+        auto has = [&](const std::string& path, const std::string& name) {
+            const auto it = members.find(path);
+            return it != members.end() && it->second.count(name) > 0;
+        };
+        auto resolve = [&](const std::string& head, const std::string& args,
+                           std::vector<std::string> rest,
+                           const std::vector<Scope>& open) -> std::string {
+            std::string plain;
+            for(char c : args) if(c != ' ') plain += c;
+            for(size_t k = open.size(); k-- > 0;)
+            {
+                std::string path = open[k].path;
+                if(head == open[k].name && (args.empty() || plain == open[k].params))
+                    ;                                       // Outer[T]::In.Q
+                else if(args.empty() && has(path, head))
+                    rest.insert(rest.begin(), head);        // In.Q
+                else
+                    continue;
+                // the bare name must not mean another type further in
+                for(size_t j = k + 1; j < open.size(); ++j)
+                    if(has(open[j].path, rest[0])) return "";
+                std::string out;
+                for(const auto& part : rest)
+                {
+                    if(!has(path, part)) return "";
+                    path += "." + part;
+                    out += (out.empty() ? "" : ".") + part;
+                }
+                return out;
+            }
+            if(!args.empty() && rest.size() == 1 && has(head, rest[0]))
+                return head + "[" + args + "]." + rest[0];
+            return "";
+        };
+        // Every pass writes its lines in place, so the tables stay right.
+        walk([&](size_t i, const std::vector<Scope>& open) {
+            static const std::string kw = "typename ";
+            std::string l = lines[i];
+            // the last one first: `typename Vec[typename In.Q]::Item`
+            for(size_t at = l.rfind(kw); at != std::string::npos;
+                at = at == 0 ? std::string::npos : l.rfind(kw, at - 1))
+            {
+                if(at > 0 && isNameChar(l[at-1])) continue;
+                size_t b = at + kw.size(), e = b;
+                while(e < l.size() && isNameChar(l[e])) ++e;
+                const std::string head = l.substr(b, e - b);
+                std::string args;
+                if(e < l.size() && l[e] == '[')
+                {
+                    int depth = 0; size_t c = e;
+                    for(; c < l.size(); ++c)
+                        if(l[c] == '[') ++depth;
+                        else if(l[c] == ']' && --depth == 0) break;
+                    if(c >= l.size()) continue;
+                    args = l.substr(e + 1, c - e - 1);
+                    e = c + 1;
+                }
+                std::vector<std::string> parts;
+                while(e < l.size())
+                {
+                    const size_t sep = l[e] == '.' ? 1 : l.compare(e, 2, "::") == 0 ? 2 : 0;
+                    if(sep == 0) break;
+                    b = e + sep; e = b;
+                    while(e < l.size() && isNameChar(l[e])) ++e;
+                    parts.push_back(l.substr(b, e - b));
+                }
+                if(parts.empty() || (e < l.size() && l[e] == '[')) continue;
+                const std::string name = resolve(head, args, parts, open);
+                if(!name.empty()) l.replace(at, e - at, name);
+            }
+            lines[i] = l;
+        });
+        std::string out;
+        for(const auto& l : lines) out += l + "\n";
+        return out;
     }
 
     // C++ base spelling -> Cython: `a::V<int>` -> `V[int]`.

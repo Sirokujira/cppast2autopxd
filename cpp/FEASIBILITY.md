@@ -948,8 +948,16 @@ below: cross-header names (1b) and member function templates (1c).
     so the declarations using them were skipped. → `replaceQualifier`
     matches whole names only.
     `input_options/qualifier_boundaries.h` gates it.
-    Left, in both implementations: `typename In::Q`, where In is a class
-    nested in the template at hand, is skipped with a warning.
+
+85. ~~`typename In::Q`, `typename Outer<T>::In::Q` and
+    `typename Vec<T>::Item` were skipped~~, in both implementations. → a
+    class nested in the one at hand is written `In.Q`, without its outer
+    class, and a type member of another template `Vec[T].Item`
+    (`resolveTypename`). Only what the pxd declares: a private class is
+    still skipped. So are `typename V::Item` for a typedef V, which
+    Cython writes into the C++ as `V::Item`, and `typename Outer<T>::In::Q`
+    outside Outer: Cython's grammar has no second level after `Outer[T]`.
+    `dependent_names.h` gates it, compiled with the real header.
 
 
 ### Compilation-database mode (real PCL, verified on Linux)
