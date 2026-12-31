@@ -1755,8 +1755,17 @@ public:
                     {
                         // `int(* f)(int)=nullptr` is a variable all the same:
                         // step over the declarator and its parameter list.
-                        if(k + 1 >= t.size() || t[k + 1] != '*') break;
-                        size_t params = t.find('(', t.find(')', k));
+                        if(k + 1 >= t.size() || (t[k + 1] != '*' && t[k + 1] != '&'))
+                            break;
+                        const size_t closing = t.find(')', k);
+                        // `double(* rows)[2]=grid`: dimensions, not parameters
+                        if(closing != std::string::npos && closing + 1 < t.size() &&
+                           t[closing + 1] == '[')
+                        {
+                            k = closing;
+                            continue;
+                        }
+                        size_t params = t.find('(', closing);
                         if(params == std::string::npos) break;
                         int parens = 0;
                         for(k = params; k < t.size(); ++k)
@@ -1824,6 +1833,13 @@ public:
                     if(outp[i] != ',' && outp[i] != ')') continue;
                     size_t e = i;
                     while(e > open_ && (outp[e-1]==' '||outp[e-1]=='\t')) e--;
+                    // `const double in[2]`: the name is before the dimensions
+                    while(e > open_ && outp[e-1] == ']')
+                    {
+                        const size_t dim = outp.rfind('[', e - 1);
+                        if(dim == std::string::npos || dim <= open_) break;
+                        e = dim;
+                    }
                     size_t b = e;
                     while(b > open_ &&
                           (std::isalnum((unsigned char)outp[b-1]) || outp[b-1]=='_')) b--;
@@ -4242,8 +4258,10 @@ private:
         while((pos = s.find(needle, pos)) != std::string::npos)
         {
             std::string::size_type after = pos + needle.size();
-            // only convert when const qualifies a pointer/reference here
-            if(after >= s.size() || (s[after] != '&' && s[after] != '*'))
+            // only convert when const qualifies a pointer/reference here, or
+            // the elements of an array
+            const bool ofArray = constBeforeArray(s, pos, after);
+            if(after >= s.size() || (s[after] != '&' && s[after] != '*' && !ofArray))
             {
                 pos = after;
                 continue;
@@ -4288,6 +4306,29 @@ private:
             pos = start + std::string("const ").size() + type.size();
         }
         return s;
+    }
+
+    // Whether the ` const` that ends at `after` belongs to array elements:
+    // `double const in[2]`, `double const[2]`, `float const(* v)[3]`. The const
+    // of a pointer (`char* const names[]`) follows no type name, and stays.
+    static bool constBeforeArray(const std::string& s, size_t pos, size_t after)
+    {
+        if(pos == 0 || !(isNameChar(s[pos-1]) || s[pos-1] == ']' || s[pos-1] == '>'))
+            return false;
+        size_t p = after;
+        while(p < s.size() && s[p] == ' ') ++p;
+        if(p < s.size() && s[p] == '(')
+            return p + 1 < s.size() && (s[p+1] == '*' || s[p+1] == '&');
+        const size_t name = p;
+        while(p < s.size() && isNameChar(s[p])) ++p;
+        if((p > name && p - name == 8 && s.compare(name, 8, "operator") == 0) ||
+           (name == after && p > name))                 // ` constant[2]`
+            return false;
+        while(p < s.size() && s[p] == ' ') ++p;
+        if(p >= s.size() || s[p] != '[') return false;
+        const size_t close_ = s.find(']', p);
+        return close_ != std::string::npos &&           // `T const get[T](...)`
+               (close_ + 1 >= s.size() || s[close_ + 1] != '(');
     }
 
     // Drop a meaningless top-level `const` on a by-value parameter:
@@ -4598,8 +4639,8 @@ private:
                 }
                 if(!dims.empty())
                     return normalizeDeclIndented(indentSpace + "ctypedef " +
-                                                 cppast::to_string(*t) + " " + e.name()) +
-                           dims + "\n";
+                                                 cppast::to_string(*t) + " " + e.name() +
+                                                 dims) + "\n";
             }
 
             std::string typeAliasDef   = "";

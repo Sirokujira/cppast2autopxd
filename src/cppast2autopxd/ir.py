@@ -123,6 +123,8 @@ class Variable:
     name: str
     # As in Field; "" renders an array of unknown size (``int t[]``).
     array_dims: List[str] = field(default_factory=list)
+    # As in Field (``double (*rows)[4]``).
+    raw: Optional[str] = None
 
 
 @dataclass

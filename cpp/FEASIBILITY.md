@@ -983,6 +983,23 @@ generator artifact. The example/scaffold `setup.py` now use a portable C++
 standard flag (`/std:` on MSVC, `-std=` elsewhere) so the toolchain that emits
 `.pyd` works. See [PYD.md](PYD.md).
 
+86. ~~Arrays as parameters lost their const, or the pxd did not compile~~:
+    `double angle(const double in[2])` came out as `double in[2]`, which no
+    caller holding a `const double*` can use, with the parameter's name left
+    a Python keyword; `const float (*v)[3]` as `float const(* v)[3]`, a
+    syntax error; `typedef const double V3[3]` without its const; `double
+    (*p)[2] = grid;` with its initializer. → the const of array elements
+    moves west (`constBeforeArray`) instead of being dropped as a by-value
+    parameter's, names are looked for in front of the dimensions, and the
+    initializer pass steps over `(*p)[2]`.
+    The Python implementation skipped every pointer or reference to an
+    array, and function pointers that take an array or another function
+    pointer; both are declarators Cython has. Still skipped by both: a
+    function that RETURNS such a pointer (`const float (*rows())[4]`).
+
+    `array_declarators.h` gates it, compiled with the real header. Found in
+    PCL's `poisson4/factor.h` and VTK's `vtkUniforms.h`.
+
 ## Known remaining limitations
 
 1. **Free operators over un-cimportable std types** — e.g.

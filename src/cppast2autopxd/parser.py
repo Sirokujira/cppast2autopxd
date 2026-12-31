@@ -784,7 +784,7 @@ class _Lowering:
                                 name=child.spelling, underlying=underlying
                             )
                         except UnsupportedTypeError:
-                            fp = self._function_pointer_decl(
+                            fp = self._declarator(
                                 child.underlying_typedef_type,
                                 child.spelling, source_cursor=child,
                             )
@@ -914,8 +914,17 @@ class _Lowering:
 
     def _lower_variable(self, cursor) -> ir.Variable:
         vtype, dims = self._array_dims(cursor.type)
+        try:
+            spelled = self._type(vtype)
+        except UnsupportedTypeError:
+            raw = self._declarator(
+                vtype, declared_name(cursor.spelling), source_cursor=cursor
+            )
+            if raw is None or dims:
+                raise
+            return ir.Variable(type="", name=cursor.spelling, raw=raw)
         return ir.Variable(
-            type=self._type(vtype), name=cursor.spelling, array_dims=dims
+            type=spelled, name=cursor.spelling, array_dims=dims
         )
 
     def _type_or_function(self, t) -> str:
@@ -984,7 +993,7 @@ class _Lowering:
         try:
             spelled = self._type(ftype)
         except UnsupportedTypeError:
-            fp = self._function_pointer_decl(
+            fp = self._declarator(
                 ftype, declared_name(cursor.spelling), source_cursor=cursor
             )
             if fp is None or dims:
@@ -1205,7 +1214,7 @@ class _Lowering:
             try:
                 spelled = self._type(atype)
             except UnsupportedTypeError:
-                fp = self._function_pointer_decl(
+                fp = self._declarator(
                     atype, safe_name(name) or f"arg{i}", source_cursor=arg
                 )
                 if fp is None or dims:
@@ -1319,7 +1328,7 @@ class _Lowering:
         try:
             underlying = self._type_or_function(ut)
         except UnsupportedTypeError:
-            fp = self._function_pointer_decl(ut, name, source_cursor=cursor)
+            fp = self._declarator(ut, name, source_cursor=cursor)
             if fp is None:
                 raise
             self.declared.add(name)
@@ -1332,15 +1341,23 @@ class _Lowering:
         self.declared.add(name)
         return ir.Typedef(name=name, underlying=underlying)
 
-    def _function_pointer_decl(
+    def _declarator(
         self, t, name: str, source_cursor=None
     ) -> Optional[str]:
-        """Render a function-pointer/function type as a Cython declarator
-        (``int (*name)(int a, ...)``), or None when *t* is not one.
+        """Render a type that is written around the name as a Cython
+        declarator, or None when *t* is not one: a function (pointer),
+        ``int (*name)(int a, ...)``, or a pointer or reference to an array,
+        ``const float (*name)[3]``.
 
         Parameter names are recovered from *source_cursor*'s PARM_DECL
         children when available (types alone carry no names).
         """
+        if t.kind in (TypeKind.POINTER, TypeKind.LVALUEREFERENCE):
+            element, dims = self._array_dims(t.get_pointee())
+            if dims:
+                mark = "*" if t.kind == TypeKind.POINTER else "&"
+                return f"{self._type(element)} ({mark}{name})" + "".join(
+                    f"[{d}]" for d in dims)
         # Prefer the sugared type so parameter types keep their declared
         # names (item_id, not unsigned int); fall back to canonical when the
         # sugar hides the function shape behind another alias.
@@ -1379,13 +1396,29 @@ class _Lowering:
         args = []
         if fn.kind == TypeKind.FUNCTIONPROTO:
             for j, at in enumerate(fn.argument_types()):
-                spelled = self._type(at)
                 pname = param_names[j] if j < len(param_names) else ""
-                args.append(f"{spelled} {safe_name(pname)}".strip())
+                args.append(self._pointer_argument(at, safe_name(pname), j))
             if fn.is_function_variadic():
                 args.append("...")
         declarator = f"(*{name})" if pointer else name
         return f"{ret} {declarator}({', '.join(args)})"
+
+    def _pointer_argument(self, t, name: str, index: int) -> str:
+        """One parameter of a function pointer's type."""
+        element, dims = self._array_dims(t)
+        if len(dims) == 1:
+            # libclang keeps the array as written; it is passed as a pointer.
+            return f"{self._type(element)}* {name}".strip()
+        if dims:
+            return f"{self._type(element)} {name or f'arg{index}'}" + "".join(
+                f"[{d}]" for d in dims)
+        try:
+            return f"{self._type(t)} {name}".strip()
+        except UnsupportedTypeError:
+            raw = self._declarator(t, name or f"arg{index}")
+            if raw is None:
+                raise
+            return raw
 
     # ------------------------------------------------------------- helpers
     def _type(self, t) -> str:
