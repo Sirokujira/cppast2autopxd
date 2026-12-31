@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -173,6 +174,9 @@ private:
     std::string workingFolder;
 
 public:
+    // See foreign_types.hpp (#80).
+    std::function<std::map<std::string, std::string>()> foreignTypesSource;
+
     // AutoPxd(const std::string& filename, const std::string& output_folder = ".")
     AutoPxd(const std::string& filename, const std::string& output_folder = ".", const std::string& xml_folder = "",
             const std::vector<std::string>& extra_cimports = {},
@@ -947,7 +951,15 @@ public:
                     std::string w1, w2, w3;
                     ws >> w1 >> w2;
                     if(!(ws >> w3) && !w1.empty() && w1 == w2)
-                        drop = true;  // exactly two identical words
+                    {
+                        // Exactly two identical words. In a class, `using Int
+                        // = Json::Int;` looks the same but names another
+                        // header's type; the last pass writes that out (#80).
+                        const bool isDeclared = declaresType(rest, w1) ||
+                            rest.find(" " + w1 + ":\n") != std::string::npos;
+                        const std::string type = isDeclared ? "" : foreignType(w1);
+                        drop = type.empty() || type == w1;
+                    }
                 }
                 if(!drop)
                 {
@@ -1436,6 +1448,23 @@ public:
                 size_t p = 0; while(p < t.size() && t[p] == ' ') p++;
                 std::string lead = t.substr(0, p);
                 std::string body_t = t.substr(p);
+                // #80: `other::index_t`, a typedef of a type Cython has
+                if(!body_t.empty() && body_t[0] != '#' && body_t.back() != ':')
+                    for(size_t q = body_t.find("::"); q != std::string::npos; q = body_t.find("::", q))
+                    {
+                        auto part = [&](size_t i) { return isNameChar(body_t[i]) || body_t[i] == ':'; };
+                        size_t b = q; while(b > 0 && part(b - 1)) --b;
+                        size_t e = q; while(e < body_t.size() && part(e)) ++e;
+                        q = e;
+                        std::string name = body_t.substr(b, e - b);
+                        if(name.rfind("::", 0) == 0) name.erase(0, 2);
+                        const std::string type = foreignType(name);
+                        if(type.empty() || type.find("std::") != std::string::npos ||
+                           (e < body_t.size() && (body_t[e] == '[' || body_t[e] == '.')))
+                            continue;
+                        replaceType(body_t, b, e, type);
+                        q = b;
+                    }
                 bool isBlockHeader = !body_t.empty() && body_t.back() == ':';
                 const char* why = nullptr;
                 if(!isBlockHeader && !body_t.empty())
@@ -1467,7 +1496,7 @@ public:
                     filtered += lead + "# skipped: " + body_t + "  (" + why + ")\n";
                     continue;
                 }
-                filtered += l;
+                filtered += lead + body_t;
                 filtered += "\n";
             }
             rest = filtered;
@@ -2082,23 +2111,7 @@ public:
         // header has them through another header as often as directly (#75).
         // The same table as typemap.py's _STD_TEMPLATES and _STD_SIMPLE.
         {
-            struct StdName { const char* name; const char* module; bool isTemplate; };
-            static const StdName stdNames[] = {
-                {"vector", "libcpp.vector", true}, {"deque", "libcpp.deque", true},
-                {"list", "libcpp.list", true}, {"set", "libcpp.set", true},
-                {"multiset", "libcpp.set", true}, {"map", "libcpp.map", true},
-                {"multimap", "libcpp.map", true}, {"pair", "libcpp.pair", true},
-                {"unordered_map", "libcpp.unordered_map", true},
-                {"unordered_set", "libcpp.unordered_set", true},
-                {"optional", "libcpp.optional", true}, {"atomic", "libcpp.atomic", true},
-                {"complex", "libcpp.complex", true}, {"queue", "libcpp.queue", true},
-                {"forward_list", "libcpp.forward_list", true},
-                {"priority_queue", "libcpp.queue", true}, {"stack", "libcpp.stack", true},
-                {"span", "libcpp.span", true}, {"string", "libcpp.string", false},
-                {"string_view", "libcpp.string_view", false}, {"any", "libcpp.any", false},
-                {"wchar_t", "libc.stddef", false}, {"time_t", "libc.time", false},
-                {"clock_t", "libc.time", false}, {"FILE", "libc.stdio", false}};
-            for(const auto& n : stdNames)
+            for(const auto& n : stdNames())
             {
                 const std::string name = n.name;
                 if(std::find(importedNames.begin(), importedNames.end(), name) != importedNames.end() ||
@@ -2129,6 +2142,74 @@ public:
     }
 
 private:
+    struct StdName { const char* name; const char* module; bool isTemplate; };
+    static const std::vector<StdName>& stdNames()
+    {
+        static const std::vector<StdName> names = {
+            {"vector", "libcpp.vector", true}, {"deque", "libcpp.deque", true},
+            {"list", "libcpp.list", true}, {"set", "libcpp.set", true},
+            {"multiset", "libcpp.set", true}, {"map", "libcpp.map", true},
+            {"multimap", "libcpp.map", true}, {"pair", "libcpp.pair", true},
+            {"unordered_map", "libcpp.unordered_map", true},
+            {"unordered_set", "libcpp.unordered_set", true},
+            {"optional", "libcpp.optional", true}, {"atomic", "libcpp.atomic", true},
+            {"complex", "libcpp.complex", true}, {"queue", "libcpp.queue", true},
+            {"forward_list", "libcpp.forward_list", true},
+            {"priority_queue", "libcpp.queue", true}, {"stack", "libcpp.stack", true},
+            {"span", "libcpp.span", true}, {"string", "libcpp.string", false},
+            {"string_view", "libcpp.string_view", false}, {"any", "libcpp.any", false},
+            {"wchar_t", "libc.stddef", false}, {"time_t", "libc.time", false},
+            {"clock_t", "libc.time", false}, {"FILE", "libc.stdio", false}};
+        return names;
+    }
+
+    // The module a foreign type's `std::` name is cimported from.
+    static std::string moduleOf(const std::string& name)
+    {
+        for(const auto& n : stdNames()) if(name == n.name) return n.module;
+        if(name == "bool") return "libcpp";
+        if(name.size() > 4 && name.compare(name.size() - 4, 4, "_ptr") == 0) return "libcpp.memory";
+        return "libc.stdint";
+    }
+
+    // What the header's typedef `name` stands for, "" when that is unknown.
+    // A bare name may be a declaration's own namespace short of the full one.
+    std::string foreignType(const std::string& name) const
+    {
+        if(!foreignTypesRead)
+        {
+            foreignTypesRead = true;
+            if(foreignTypesSource) foreignTypes = foreignTypesSource();
+        }
+        const auto exact = foreignTypes.find(name);
+        if(exact != foreignTypes.end()) return exact->second;
+        std::string found;
+        if(name.find("::") == std::string::npos) return found;
+        const std::string tail = "::" + name;
+        for(const auto& t : foreignTypes)
+        {
+            if(t.first.size() <= tail.size() ||
+               t.first.compare(t.first.size() - tail.size(), tail.size(), tail) != 0)
+                continue;
+            if(!found.empty() && found != t.second) return "";
+            found = t.second;
+        }
+        return found;
+    }
+    mutable bool foreignTypesRead = false;
+    mutable std::map<std::string, std::string> foreignTypes;
+
+    // Writes `type` over line[b, e). `const voidp` is `void* const`, whose
+    // const a pxd drops.
+    static void replaceType(std::string& line, size_t b, size_t e, const std::string& type)
+    {
+        size_t p = b; while(p > 0 && line[p-1] == ' ') --p;
+        const bool isConst = p >= 5 && line.compare(p - 5, 5, "const") == 0 &&
+                             (p == 5 || !isNameChar(line[p-6]));
+        if(isConst && (type.back() == '*' || type.rfind("const ", 0) == 0)) b = p - 5;
+        line.replace(b, e - b, type);
+    }
+
     // Names a pxd cannot use as they are: Python's keywords and the words
     // Cython's own scanner reserves.
     static bool isReservedName(const std::string& name)
@@ -3040,14 +3121,14 @@ private:
     // of its types from other headers. What names a dropped ctypedef goes too,
     // hence the repetition. The Python implementation resolves names the same
     // way (typemap.py, known_names).
-    void skipUndeclaredTypes(std::string& text, const std::vector<std::string>& importLines) const
+    void skipUndeclaredTypes(std::string& text, std::vector<std::string>& importLines) const
     {
         struct Scope
         {
             int parent; std::string name; bool isEnum, isUnion;
             std::vector<std::string> params, bases;
         };
-        struct Line { std::string raw, t; size_t ind; int scope; bool checked, skipped; std::string declares; };
+        struct Line { std::string raw, t; size_t ind; int scope; bool checked, skipped; std::string declares; int written = 0; };
         std::vector<Line> lines;
         std::vector<Scope> scopes;
         std::vector<std::string> values;                    // usable as array sizes
@@ -3248,9 +3329,14 @@ private:
             for(auto& l : lines)
             {
                 if(!l.checked || l.skipped) continue;
+                if(l.written) l.raw = std::string(l.ind, ' ') + l.t;
                 std::string t = l.t;
+                size_t unknownAt = 0;                        // in l.t: blanks keep the place
                 for(size_t q = t.find('"'); q != std::string::npos; q = t.find('"', q))
-                    t.erase(q, endOfLiteral(t, q) - q + 1);
+                {
+                    const size_t e = std::min(endOfLiteral(t, q), t.size() - 1);
+                    t.replace(q, e - q + 1, std::string(e - q + 1, ' '));
+                }
                 const size_t first = t.rfind("ctypedef ", 0) == 0 ? 9 : 0;
                 std::vector<std::string> params;             // of a method template
                 {
@@ -3324,6 +3410,7 @@ private:
                         // `char name[SIZE]`: an enumerator is a size
                         if(next == ']' && has(values, word)) continue;
                         unknown = word;
+                        unknownAt = b;
                     }
                     else if(next == '.' && has(global, word))
                     {
@@ -3339,6 +3426,34 @@ private:
                     }
                 }
                 if(why.empty() && unknown.empty()) continue;
+                if(why.empty() && unknown.find('.') == std::string::npos && l.written < 64)
+                {
+                    // #80: a typedef from another header is written out.
+                    std::string type = foreignType(unknown);
+                    std::vector<std::string> needs;
+                    for(size_t k = type.find("std::"); k != std::string::npos; k = type.find("std::"))
+                    {
+                        type.erase(k, 5);
+                        size_t e = k; while(e < type.size() && isNameChar(type[e])) ++e;
+                        needs.push_back(type.substr(k, e - k));
+                    }
+                    bool usable = !type.empty() && type != unknown;
+                    for(const auto& n : needs)               // the header's own `vector`
+                        usable = usable && (has(imported, n) || !visible(n, l.scope, ""));
+                    if(usable)
+                    {
+                        for(const auto& n : needs)
+                        {
+                            if(has(imported, n)) continue;
+                            imported.push_back(n);
+                            importLines.push_back("from " + moduleOf(n) + " cimport " + n);
+                        }
+                        replaceType(l.t, unknownAt, unknownAt + unknown.size(), type);
+                        ++l.written;
+                        changed = true;
+                        continue;
+                    }
+                }
                 if(why.empty()) why = "uses " + unknown + ", which this pxd does not declare";
                 l.skipped = changed = true;
                 l.raw = std::string(l.ind, ' ') + "# skipped: " + l.t + "  (" + why + ")";
@@ -3680,13 +3795,16 @@ private:
         while(!s.empty() && (s.front() == ' ' || s.front() == '\t'))
             s.erase(s.begin());
 
-        // Cython does not know `volatile`; the Python implementation drops it.
-        for(std::string::size_type i = s.find("volatile"); i != std::string::npos;
-            i = s.find("volatile", i))
+        // Cython knows neither `volatile` nor `restrict`; the Python
+        // implementation drops them.
+        for(const std::string word : {"volatile", "__restrict__", "__restrict"})
+        for(std::string::size_type i = s.find(word); i != std::string::npos;
+            i = s.find(word, i))
         {
-            if((i > 0 && identChar(s[i-1])) || (i + 8 < s.size() && identChar(s[i+8])))
-            { i += 8; continue; }
-            s.erase(i, 8);
+            if((i > 0 && identChar(s[i-1])) ||
+               (i + word.size() < s.size() && identChar(s[i+word.size()])))
+            { i += word.size(); continue; }
+            s.erase(i, word.size());
             if(i > 0 && s[i-1] == ' ') s.erase(--i, 1);
             else if(i < s.size() && s[i] == ' ') s.erase(i, 1);
         }
@@ -4420,6 +4538,13 @@ private:
                 // vec3 を定義済みなので、自己 typedef (右辺==別名) は再定義エラーに
                 // なる。出力しない。
                 std::string rhsForSelfCheck = !typeRhs.empty() ? typeRhs : typeVariantName;
+                {
+                    // In a namespace the right side is written `fl::tri_type`.
+                    std::string ns;
+                    for(const auto& n : currentNamespaceNames) ns += n + "::";
+                    if(classCtxStack.empty() && rhsForSelfCheck == ns + typeIdentifierName)
+                        rhsForSelfCheck = typeIdentifierName;
+                }
                 if(typeAliasValue.empty() && typeAliasName.empty() &&
                    rhsForSelfCheck == typeIdentifierName && !typeIdentifierName.empty())
                 {
