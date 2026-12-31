@@ -17,7 +17,7 @@ smart pointers and STL containers.
 ## Features
 
 - **C and C++** input (`--language c` for plain C headers: no `except +`,
-  `_Bool` → `bint`, no C++ distutils line)
+  `_Bool` → `bool` of `<stdbool.h>`, no C++ distutils line)
 - `cdef extern from "header" namespace "ns" nogil:` blocks per namespace
 - Classes / structs → `cdef cppclass` (plain data structs → `cdef struct`)
 - Class templates → `cdef cppclass Name[T]` (non-type parameters declared by

@@ -61,6 +61,9 @@ pyx_scaffold.py (IR -> starting-point .pyx; never overwrites, always
    are fine as function names and unusable as type names
    (`names.RESERVED_AS_TYPE`).
 13. `ssize_t` is built in, like `size_t`; posix.types does not have it.
+14. `bint` is a C `int`: `bint*` for a `_Bool *` compiles and writes four
+   bytes into one. C headers get libcpp's `bool` too, which works in C once
+   `<stdbool.h>` is included; the emitter adds an extern block for that.
 
 ## Name resolution discipline
 

@@ -103,7 +103,7 @@ def test_plain_c_header(tmp_path):
 
     # varargs and _Bool
     assert "int registry_log(const char* fmt, ...)" in text
-    assert "bint registry_ok(const registry* r)" in text
+    assert "bool registry_ok(const registry* r)" in text
 
     ok, err = _cython_ok(
         tmp_path, "demo_c", text,
