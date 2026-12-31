@@ -421,11 +421,17 @@ public:
                 {
                     pendingFunctionTemplateParams.clear();
                     auto& tmpl = static_cast<const cppast::cpp_function_template&>(e);
+                    size_t needed = 0;
                     for(auto& p : tmpl.parameters())
                     {
-                        if(!p.name().empty())
-                            pendingFunctionTemplateParams.push_back(p.name());
+                        if(p.name().empty()) continue;
+                        pendingFunctionTemplateParams.push_back(p.name());
+                        if(!hasDefaultArgument(p) || signatureUses(tmpl.function(), p.name()))
+                            needed = pendingFunctionTemplateParams.size();
                     }
+                    // Cython has no `U=*` on a function: `f[T, U]` would ask
+                    // every caller for a U that C++ fills in.
+                    pendingFunctionTemplateParams.resize(needed);
                 }
                 return true;
             }
@@ -1499,6 +1505,12 @@ public:
                 }
                 if(why)
                 {
+                    // Its decorator goes too, or the next method takes it.
+                    const std::string decorator = lead + "@staticmethod\n";
+                    if(filtered.size() >= decorator.size() &&
+                       filtered.compare(filtered.size() - decorator.size(),
+                                        decorator.size(), decorator) == 0)
+                        filtered.erase(filtered.size() - decorator.size());
                     filtered += lead + "# skipped: " + body_t + "  (" + why + ")\n";
                     continue;
                 }
@@ -2374,6 +2386,35 @@ private:
     {
         return name.empty() || name.find("(unnamed") != std::string::npos ||
                name.find("(anonymous") != std::string::npos;
+    }
+
+    static bool hasDefaultArgument(const cppast::cpp_template_parameter& p)
+    {
+        if(p.kind() == cppast::cpp_entity_kind::template_type_parameter_t)
+            return bool(static_cast<const cppast::cpp_template_type_parameter&>(p).default_type());
+        if(p.kind() == cppast::cpp_entity_kind::non_type_template_parameter_t)
+            return bool(static_cast<const cppast::cpp_non_type_template_parameter&>(p).default_value());
+        return false;
+    }
+
+    // Whether the return type or a parameter's type names `name`.
+    static bool signatureUses(const cppast::cpp_function_base& f, const std::string& name)
+    {
+        auto names = [&](const cppast::cpp_type& t) {
+            const std::string s = cppast::to_string(t);
+            for(size_t k = s.find(name); k != std::string::npos; k = s.find(name, k + 1))
+                if((k == 0 || !isNameChar(s[k-1])) &&
+                   (k + name.size() >= s.size() || !isNameChar(s[k + name.size()])))
+                    return true;
+            return false;
+        };
+        for(const auto& p : f.parameters())
+            if(names(p.type())) return true;
+        if(f.kind() == cppast::cpp_entity_kind::function_t)
+            return names(static_cast<const cppast::cpp_function&>(f).return_type());
+        if(f.kind() == cppast::cpp_entity_kind::member_function_t)
+            return names(static_cast<const cppast::cpp_member_function&>(f).return_type());
+        return false;
     }
 
     // A type without the pointers, arrays and cv-qualifiers around it.
@@ -5151,11 +5192,7 @@ private:
                 int index = 0;
                 for(const auto& p : static_cast<const cppast::cpp_class_template&>(e).parameters())
                 {
-                    bool hasDefault = false;
-                    if(p.kind() == cppast::cpp_entity_kind::template_type_parameter_t)
-                        hasDefault = bool(static_cast<const cppast::cpp_template_type_parameter&>(p).default_type());
-                    else if(p.kind() == cppast::cpp_entity_kind::non_type_template_parameter_t)
-                        hasDefault = bool(static_cast<const cppast::cpp_non_type_template_parameter&>(p).default_value());
+                    const bool hasDefault = hasDefaultArgument(p);
                     // `template <typename, typename = void>`
                     list += (list.empty() ? "" : ", ") +
                             (p.name().empty() ? "Unnamed" + std::to_string(index) : p.name()) +

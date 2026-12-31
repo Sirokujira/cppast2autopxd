@@ -1000,6 +1000,21 @@ standard flag (`/std:` on MSVC, `-std=` elsewhere) so the toolchain that emits
     `array_declarators.h` gates it, compiled with the real header. Found in
     PCL's `poisson4/factor.h` and VTK's `vtkUniforms.h`.
 
+87. ~~A skipped static method left its `@staticmethod` behind~~, which made
+    the NEXT method static (`R.size()` for `r.size()`), or ended the class
+    with a syntax error. → it goes with the method (here in the iostream /
+    qualified-name pass; the later passes did so already).
+
+88. ~~A defaulted template parameter of a function was asked of every
+    caller~~: `template <typename T, int N = 3> T times(T)` came out as
+    `times[T, N]`, which no call can fill in; the Python implementation
+    wrote `[T, N=*]`, which cython takes on a class only, for all of
+    `pcl/common/point_tests.h`'s `enable_if` overloads. → trailing ones the
+    signature does not use are left out in both. The Python implementation
+    also declared static member templates without `@staticmethod`.
+
+    `function_defaults.h` gates #87 and #88, compiled with the real header.
+
 ## Known remaining limitations
 
 1. **Free operators over un-cimportable std types** — e.g.

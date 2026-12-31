@@ -1098,10 +1098,15 @@ class _Lowering:
         )
 
     def _function_template_params(self, cursor):
-        """Collect template parameter names (with ``=*`` for defaults) and
-        the scope set for a FUNCTION_TEMPLATE cursor; raises _SkipEntity for
-        the shapes Cython cannot declare (packs, template template params)."""
+        """Collect template parameter names and the scope set for a
+        FUNCTION_TEMPLATE cursor; raises _SkipEntity for the shapes Cython
+        cannot declare (packs, template template params).
+
+        Cython takes ``=*`` on a class only.  A trailing parameter with a
+        default that the signature does not use (``enable_if``) is left out,
+        so that C++ fills it in; ``f[T, U]`` would ask every caller for a U."""
         tparams: List[str] = []
+        needed = 0
         scope: Set[str] = set()
         for child in cursor.get_children():
             kind = child.kind
@@ -1116,15 +1121,27 @@ class _Lowering:
                     )
                 param = child.spelling or f"Unnamed{len(tparams)}"
                 scope.add(param)
-                if any(t.spelling == "=" for t in child.get_tokens()):
-                    param += "=*"
                 tparams.append(param)
+                if (not any(t.spelling == "=" for t in child.get_tokens())
+                        or self._signature_uses(cursor, child.spelling)):
+                    needed = len(tparams)
             elif kind == CursorKind.TEMPLATE_TEMPLATE_PARAMETER:
                 raise _SkipEntity(
                     f"function template {cursor.spelling!r} uses a template "
                     "template parameter (not declarable in Cython)"
                 )
-        return tparams, scope
+        return tparams[:needed], scope
+
+    @staticmethod
+    def _signature_uses(cursor, name: str) -> bool:
+        if not name:
+            return False
+        types = [cursor.result_type] + [
+            c.type for c in cursor.get_children()
+            if c.kind == CursorKind.PARM_DECL
+        ]
+        return any(re.search(rf"\b{re.escape(name)}\b", t.spelling)
+                   for t in types)
 
     def _lower_function_template(self, cursor) -> ir.Function:
         """Free function templates: ``T clamp[T](T v, T lo, T hi)``."""
@@ -1163,19 +1180,21 @@ class _Lowering:
         tparams, scope = self._function_template_params(cursor)
         # libclang's CXXMethod predicates return False on a FUNCTION_TEMPLATE
         # cursor, so read constness from the declaration tokens: a `const`
-        # after the LAST closing paren is the method qualifier.
+        # after the LAST closing paren is the method qualifier. The same goes
+        # for `static`, in front of the name.
         tokens = [t.spelling for t in cursor.get_tokens()]
         last_paren = max(
             (i for i, t in enumerate(tokens) if t == ")"), default=-1
         )
         is_const = last_paren >= 0 and "const" in tokens[last_paren + 1:]
+        is_static = name in tokens and "static" in tokens[:tokens.index(name)]
         self.mapper.push_scope(scope)
         try:
             return ir.Method(
                 name=name,
                 return_type=self._type(cursor.result_type),
                 params=self._lower_params(cursor),
-                is_static=False,
+                is_static=is_static,
                 is_const=is_const,
                 is_operator=False,
                 template_params=tparams,
