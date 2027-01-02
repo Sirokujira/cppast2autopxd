@@ -784,7 +784,7 @@ class _Lowering:
                                 name=child.spelling, underlying=underlying
                             )
                         except UnsupportedTypeError:
-                            fp = self._function_pointer_decl(
+                            fp = self._declarator(
                                 child.underlying_typedef_type,
                                 child.spelling, source_cursor=child,
                             )
@@ -914,8 +914,17 @@ class _Lowering:
 
     def _lower_variable(self, cursor) -> ir.Variable:
         vtype, dims = self._array_dims(cursor.type)
+        try:
+            spelled = self._type(vtype)
+        except UnsupportedTypeError:
+            raw = self._declarator(
+                vtype, declared_name(cursor.spelling), source_cursor=cursor
+            )
+            if raw is None or dims:
+                raise
+            return ir.Variable(type="", name=cursor.spelling, raw=raw)
         return ir.Variable(
-            type=self._type(vtype), name=cursor.spelling, array_dims=dims
+            type=spelled, name=cursor.spelling, array_dims=dims
         )
 
     def _type_or_function(self, t) -> str:
@@ -984,7 +993,7 @@ class _Lowering:
         try:
             spelled = self._type(ftype)
         except UnsupportedTypeError:
-            fp = self._function_pointer_decl(
+            fp = self._declarator(
                 ftype, declared_name(cursor.spelling), source_cursor=cursor
             )
             if fp is None or dims:
@@ -1089,10 +1098,15 @@ class _Lowering:
         )
 
     def _function_template_params(self, cursor):
-        """Collect template parameter names (with ``=*`` for defaults) and
-        the scope set for a FUNCTION_TEMPLATE cursor; raises _SkipEntity for
-        the shapes Cython cannot declare (packs, template template params)."""
+        """Collect template parameter names and the scope set for a
+        FUNCTION_TEMPLATE cursor; raises _SkipEntity for the shapes Cython
+        cannot declare (packs, template template params).
+
+        Cython takes ``=*`` on a class only.  A trailing parameter with a
+        default that the signature does not use (``enable_if``) is left out,
+        so that C++ fills it in; ``f[T, U]`` would ask every caller for a U."""
         tparams: List[str] = []
+        needed = 0
         scope: Set[str] = set()
         for child in cursor.get_children():
             kind = child.kind
@@ -1107,15 +1121,27 @@ class _Lowering:
                     )
                 param = child.spelling or f"Unnamed{len(tparams)}"
                 scope.add(param)
-                if any(t.spelling == "=" for t in child.get_tokens()):
-                    param += "=*"
                 tparams.append(param)
+                if (not any(t.spelling == "=" for t in child.get_tokens())
+                        or self._signature_uses(cursor, child.spelling)):
+                    needed = len(tparams)
             elif kind == CursorKind.TEMPLATE_TEMPLATE_PARAMETER:
                 raise _SkipEntity(
                     f"function template {cursor.spelling!r} uses a template "
                     "template parameter (not declarable in Cython)"
                 )
-        return tparams, scope
+        return tparams[:needed], scope
+
+    @staticmethod
+    def _signature_uses(cursor, name: str) -> bool:
+        if not name:
+            return False
+        types = [cursor.result_type] + [
+            c.type for c in cursor.get_children()
+            if c.kind == CursorKind.PARM_DECL
+        ]
+        return any(re.search(rf"\b{re.escape(name)}\b", t.spelling)
+                   for t in types)
 
     def _lower_function_template(self, cursor) -> ir.Function:
         """Free function templates: ``T clamp[T](T v, T lo, T hi)``."""
@@ -1154,19 +1180,21 @@ class _Lowering:
         tparams, scope = self._function_template_params(cursor)
         # libclang's CXXMethod predicates return False on a FUNCTION_TEMPLATE
         # cursor, so read constness from the declaration tokens: a `const`
-        # after the LAST closing paren is the method qualifier.
+        # after the LAST closing paren is the method qualifier. The same goes
+        # for `static`, in front of the name.
         tokens = [t.spelling for t in cursor.get_tokens()]
         last_paren = max(
             (i for i, t in enumerate(tokens) if t == ")"), default=-1
         )
         is_const = last_paren >= 0 and "const" in tokens[last_paren + 1:]
+        is_static = name in tokens and "static" in tokens[:tokens.index(name)]
         self.mapper.push_scope(scope)
         try:
             return ir.Method(
                 name=name,
                 return_type=self._type(cursor.result_type),
                 params=self._lower_params(cursor),
-                is_static=False,
+                is_static=is_static,
                 is_const=is_const,
                 is_operator=False,
                 template_params=tparams,
@@ -1205,7 +1233,7 @@ class _Lowering:
             try:
                 spelled = self._type(atype)
             except UnsupportedTypeError:
-                fp = self._function_pointer_decl(
+                fp = self._declarator(
                     atype, safe_name(name) or f"arg{i}", source_cursor=arg
                 )
                 if fp is None or dims:
@@ -1319,7 +1347,7 @@ class _Lowering:
         try:
             underlying = self._type_or_function(ut)
         except UnsupportedTypeError:
-            fp = self._function_pointer_decl(ut, name, source_cursor=cursor)
+            fp = self._declarator(ut, name, source_cursor=cursor)
             if fp is None:
                 raise
             self.declared.add(name)
@@ -1332,15 +1360,23 @@ class _Lowering:
         self.declared.add(name)
         return ir.Typedef(name=name, underlying=underlying)
 
-    def _function_pointer_decl(
+    def _declarator(
         self, t, name: str, source_cursor=None
     ) -> Optional[str]:
-        """Render a function-pointer/function type as a Cython declarator
-        (``int (*name)(int a, ...)``), or None when *t* is not one.
+        """Render a type that is written around the name as a Cython
+        declarator, or None when *t* is not one: a function (pointer),
+        ``int (*name)(int a, ...)``, or a pointer or reference to an array,
+        ``const float (*name)[3]``.
 
         Parameter names are recovered from *source_cursor*'s PARM_DECL
         children when available (types alone carry no names).
         """
+        if t.kind in (TypeKind.POINTER, TypeKind.LVALUEREFERENCE):
+            element, dims = self._array_dims(t.get_pointee())
+            if dims:
+                mark = "*" if t.kind == TypeKind.POINTER else "&"
+                return f"{self._type(element)} ({mark}{name})" + "".join(
+                    f"[{d}]" for d in dims)
         # Prefer the sugared type so parameter types keep their declared
         # names (item_id, not unsigned int); fall back to canonical when the
         # sugar hides the function shape behind another alias.
@@ -1379,13 +1415,29 @@ class _Lowering:
         args = []
         if fn.kind == TypeKind.FUNCTIONPROTO:
             for j, at in enumerate(fn.argument_types()):
-                spelled = self._type(at)
                 pname = param_names[j] if j < len(param_names) else ""
-                args.append(f"{spelled} {safe_name(pname)}".strip())
+                args.append(self._pointer_argument(at, safe_name(pname), j))
             if fn.is_function_variadic():
                 args.append("...")
         declarator = f"(*{name})" if pointer else name
         return f"{ret} {declarator}({', '.join(args)})"
+
+    def _pointer_argument(self, t, name: str, index: int) -> str:
+        """One parameter of a function pointer's type."""
+        element, dims = self._array_dims(t)
+        if len(dims) == 1:
+            # libclang keeps the array as written; it is passed as a pointer.
+            return f"{self._type(element)}* {name}".strip()
+        if dims:
+            return f"{self._type(element)} {name or f'arg{index}'}" + "".join(
+                f"[{d}]" for d in dims)
+        try:
+            return f"{self._type(t)} {name}".strip()
+        except UnsupportedTypeError:
+            raw = self._declarator(t, name or f"arg{index}")
+            if raw is None:
+                raise
+            return raw
 
     # ------------------------------------------------------------- helpers
     def _type(self, t) -> str:

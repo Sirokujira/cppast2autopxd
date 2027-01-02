@@ -983,6 +983,38 @@ generator artifact. The example/scaffold `setup.py` now use a portable C++
 standard flag (`/std:` on MSVC, `-std=` elsewhere) so the toolchain that emits
 `.pyd` works. See [PYD.md](PYD.md).
 
+86. ~~Arrays as parameters lost their const, or the pxd did not compile~~:
+    `double angle(const double in[2])` came out as `double in[2]`, which no
+    caller holding a `const double*` can use, with the parameter's name left
+    a Python keyword; `const float (*v)[3]` as `float const(* v)[3]`, a
+    syntax error; `typedef const double V3[3]` without its const; `double
+    (*p)[2] = grid;` with its initializer. → the const of array elements
+    moves west (`constBeforeArray`) instead of being dropped as a by-value
+    parameter's, names are looked for in front of the dimensions, and the
+    initializer pass steps over `(*p)[2]`.
+    The Python implementation skipped every pointer or reference to an
+    array, and function pointers that take an array or another function
+    pointer; both are declarators Cython has. Still skipped by both: a
+    function that RETURNS such a pointer (`const float (*rows())[4]`).
+
+    `array_declarators.h` gates it, compiled with the real header. Found in
+    PCL's `poisson4/factor.h` and VTK's `vtkUniforms.h`.
+
+87. ~~A skipped static method left its `@staticmethod` behind~~, which made
+    the NEXT method static (`R.size()` for `r.size()`), or ended the class
+    with a syntax error. → it goes with the method (here in the iostream /
+    qualified-name pass; the later passes did so already).
+
+88. ~~A defaulted template parameter of a function was asked of every
+    caller~~: `template <typename T, int N = 3> T times(T)` came out as
+    `times[T, N]`, which no call can fill in; the Python implementation
+    wrote `[T, N=*]`, which cython takes on a class only, for all of
+    `pcl/common/point_tests.h`'s `enable_if` overloads. → trailing ones the
+    signature does not use are left out in both. The Python implementation
+    also declared static member templates without `@staticmethod`.
+
+    `function_defaults.h` gates #87 and #88, compiled with the real header.
+
 ## Known remaining limitations
 
 1. **Free operators over un-cimportable std types** — e.g.

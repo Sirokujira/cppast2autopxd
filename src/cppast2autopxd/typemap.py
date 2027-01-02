@@ -210,9 +210,10 @@ class TypeMapper:
         if "anonymous" in s or "unnamed" in s:
             raise UnsupportedTypeError(f"anonymous type not supported: {s!r}")
         if "(*" in s or "(&" in s:
-            raise UnsupportedTypeError(
-                f"function-pointer type not supported here: {s!r}"
-            )
+            what = ("pointer or reference to an array"
+                    if re.search(r"\([*&][^()]*\)\s*\[", s)
+                    else "function-pointer type")
+            raise UnsupportedTypeError(f"{what} not supported here: {s!r}")
         if "(" in s:
             lt = s.find("<")
             if lt == -1 or s.find("(") < lt:

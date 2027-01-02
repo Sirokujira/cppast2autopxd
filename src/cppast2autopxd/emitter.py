@@ -137,6 +137,8 @@ def _emit_entity(entity, options: EmitOptions, scope: str) -> List[str]:
                                    entity.params, options)
         ]
     if isinstance(entity, ir.Variable):
+        if entity.raw:
+            return [_INDENT + entity.raw]
         dims = "".join(f"[{d}]" for d in entity.array_dims)
         name = declared_name(entity.name, scope)
         return [f"{_INDENT}{entity.type} {name}{dims}"]

@@ -421,11 +421,17 @@ public:
                 {
                     pendingFunctionTemplateParams.clear();
                     auto& tmpl = static_cast<const cppast::cpp_function_template&>(e);
+                    size_t needed = 0;
                     for(auto& p : tmpl.parameters())
                     {
-                        if(!p.name().empty())
-                            pendingFunctionTemplateParams.push_back(p.name());
+                        if(p.name().empty()) continue;
+                        pendingFunctionTemplateParams.push_back(p.name());
+                        if(!hasDefaultArgument(p) || signatureUses(tmpl.function(), p.name()))
+                            needed = pendingFunctionTemplateParams.size();
                     }
+                    // Cython has no `U=*` on a function: `f[T, U]` would ask
+                    // every caller for a U that C++ fills in.
+                    pendingFunctionTemplateParams.resize(needed);
                 }
                 return true;
             }
@@ -1499,6 +1505,12 @@ public:
                 }
                 if(why)
                 {
+                    // Its decorator goes too, or the next method takes it.
+                    const std::string decorator = lead + "@staticmethod\n";
+                    if(filtered.size() >= decorator.size() &&
+                       filtered.compare(filtered.size() - decorator.size(),
+                                        decorator.size(), decorator) == 0)
+                        filtered.erase(filtered.size() - decorator.size());
                     filtered += lead + "# skipped: " + body_t + "  (" + why + ")\n";
                     continue;
                 }
@@ -1755,8 +1767,17 @@ public:
                     {
                         // `int(* f)(int)=nullptr` is a variable all the same:
                         // step over the declarator and its parameter list.
-                        if(k + 1 >= t.size() || t[k + 1] != '*') break;
-                        size_t params = t.find('(', t.find(')', k));
+                        if(k + 1 >= t.size() || (t[k + 1] != '*' && t[k + 1] != '&'))
+                            break;
+                        const size_t closing = t.find(')', k);
+                        // `double(* rows)[2]=grid`: dimensions, not parameters
+                        if(closing != std::string::npos && closing + 1 < t.size() &&
+                           t[closing + 1] == '[')
+                        {
+                            k = closing;
+                            continue;
+                        }
+                        size_t params = t.find('(', closing);
                         if(params == std::string::npos) break;
                         int parens = 0;
                         for(k = params; k < t.size(); ++k)
@@ -1824,6 +1845,13 @@ public:
                     if(outp[i] != ',' && outp[i] != ')') continue;
                     size_t e = i;
                     while(e > open_ && (outp[e-1]==' '||outp[e-1]=='\t')) e--;
+                    // `const double in[2]`: the name is before the dimensions
+                    while(e > open_ && outp[e-1] == ']')
+                    {
+                        const size_t dim = outp.rfind('[', e - 1);
+                        if(dim == std::string::npos || dim <= open_) break;
+                        e = dim;
+                    }
                     size_t b = e;
                     while(b > open_ &&
                           (std::isalnum((unsigned char)outp[b-1]) || outp[b-1]=='_')) b--;
@@ -2358,6 +2386,35 @@ private:
     {
         return name.empty() || name.find("(unnamed") != std::string::npos ||
                name.find("(anonymous") != std::string::npos;
+    }
+
+    static bool hasDefaultArgument(const cppast::cpp_template_parameter& p)
+    {
+        if(p.kind() == cppast::cpp_entity_kind::template_type_parameter_t)
+            return bool(static_cast<const cppast::cpp_template_type_parameter&>(p).default_type());
+        if(p.kind() == cppast::cpp_entity_kind::non_type_template_parameter_t)
+            return bool(static_cast<const cppast::cpp_non_type_template_parameter&>(p).default_value());
+        return false;
+    }
+
+    // Whether the return type or a parameter's type names `name`.
+    static bool signatureUses(const cppast::cpp_function_base& f, const std::string& name)
+    {
+        auto names = [&](const cppast::cpp_type& t) {
+            const std::string s = cppast::to_string(t);
+            for(size_t k = s.find(name); k != std::string::npos; k = s.find(name, k + 1))
+                if((k == 0 || !isNameChar(s[k-1])) &&
+                   (k + name.size() >= s.size() || !isNameChar(s[k + name.size()])))
+                    return true;
+            return false;
+        };
+        for(const auto& p : f.parameters())
+            if(names(p.type())) return true;
+        if(f.kind() == cppast::cpp_entity_kind::function_t)
+            return names(static_cast<const cppast::cpp_function&>(f).return_type());
+        if(f.kind() == cppast::cpp_entity_kind::member_function_t)
+            return names(static_cast<const cppast::cpp_member_function&>(f).return_type());
+        return false;
     }
 
     // A type without the pointers, arrays and cv-qualifiers around it.
@@ -4242,8 +4299,10 @@ private:
         while((pos = s.find(needle, pos)) != std::string::npos)
         {
             std::string::size_type after = pos + needle.size();
-            // only convert when const qualifies a pointer/reference here
-            if(after >= s.size() || (s[after] != '&' && s[after] != '*'))
+            // only convert when const qualifies a pointer/reference here, or
+            // the elements of an array
+            const bool ofArray = constBeforeArray(s, pos, after);
+            if(after >= s.size() || (s[after] != '&' && s[after] != '*' && !ofArray))
             {
                 pos = after;
                 continue;
@@ -4288,6 +4347,29 @@ private:
             pos = start + std::string("const ").size() + type.size();
         }
         return s;
+    }
+
+    // Whether the ` const` that ends at `after` belongs to array elements:
+    // `double const in[2]`, `double const[2]`, `float const(* v)[3]`. The const
+    // of a pointer (`char* const names[]`) follows no type name, and stays.
+    static bool constBeforeArray(const std::string& s, size_t pos, size_t after)
+    {
+        if(pos == 0 || !(isNameChar(s[pos-1]) || s[pos-1] == ']' || s[pos-1] == '>'))
+            return false;
+        size_t p = after;
+        while(p < s.size() && s[p] == ' ') ++p;
+        if(p < s.size() && s[p] == '(')
+            return p + 1 < s.size() && (s[p+1] == '*' || s[p+1] == '&');
+        const size_t name = p;
+        while(p < s.size() && isNameChar(s[p])) ++p;
+        if((p > name && p - name == 8 && s.compare(name, 8, "operator") == 0) ||
+           (name == after && p > name))                 // ` constant[2]`
+            return false;
+        while(p < s.size() && s[p] == ' ') ++p;
+        if(p >= s.size() || s[p] != '[') return false;
+        const size_t close_ = s.find(']', p);
+        return close_ != std::string::npos &&           // `T const get[T](...)`
+               (close_ + 1 >= s.size() || s[close_ + 1] != '(');
     }
 
     // Drop a meaningless top-level `const` on a by-value parameter:
@@ -4598,8 +4680,8 @@ private:
                 }
                 if(!dims.empty())
                     return normalizeDeclIndented(indentSpace + "ctypedef " +
-                                                 cppast::to_string(*t) + " " + e.name()) +
-                           dims + "\n";
+                                                 cppast::to_string(*t) + " " + e.name() +
+                                                 dims) + "\n";
             }
 
             std::string typeAliasDef   = "";
@@ -5110,11 +5192,7 @@ private:
                 int index = 0;
                 for(const auto& p : static_cast<const cppast::cpp_class_template&>(e).parameters())
                 {
-                    bool hasDefault = false;
-                    if(p.kind() == cppast::cpp_entity_kind::template_type_parameter_t)
-                        hasDefault = bool(static_cast<const cppast::cpp_template_type_parameter&>(p).default_type());
-                    else if(p.kind() == cppast::cpp_entity_kind::non_type_template_parameter_t)
-                        hasDefault = bool(static_cast<const cppast::cpp_non_type_template_parameter&>(p).default_value());
+                    const bool hasDefault = hasDefaultArgument(p);
                     // `template <typename, typename = void>`
                     list += (list.empty() ? "" : ", ") +
                             (p.name().empty() ? "Unnamed" + std::to_string(index) : p.name()) +
